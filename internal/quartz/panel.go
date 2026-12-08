@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"quartz/assets"
+	"github.com/ArdaKoksall/quartz/assets"
 )
 
 //go:embed panel/index.html panel/panel.css panel/panel.js

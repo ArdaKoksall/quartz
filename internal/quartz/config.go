@@ -25,16 +25,11 @@ func Connect(ctx context.Context) (*pgx.Conn, error) {
 }
 
 func loadDatabaseConfig() (*pgx.ConnConfig, error) {
-	config, err := os.ReadFile("config.quartz")
+	key, err := readDatabaseKey()
 	if err != nil {
 		return nil, err
 	}
-	match := databaseURLExpression.FindSubmatch(config)
-	if match == nil {
-		return nil, errors.New(`config.quartz: expected databaseUrl: env("DATABASE_URL")`)
-	}
 
-	key := string(match[1])
 	databaseURL, exists := os.LookupEnv(key)
 	if !exists {
 		dotenv, err := os.ReadFile(".env")
@@ -63,4 +58,16 @@ func loadDatabaseConfig() (*pgx.ConnConfig, error) {
 		return nil, fmt.Errorf("%s must specify a database name between 1 and 63 bytes without NUL characters", key)
 	}
 	return conn, nil
+}
+
+func readDatabaseKey() (string, error) {
+	config, err := os.ReadFile("config.quartz")
+	if err != nil {
+		return "", err
+	}
+	match := databaseURLExpression.FindSubmatch(config)
+	if match == nil {
+		return "", errors.New(`config.quartz: expected databaseUrl: env("DATABASE_URL")`)
+	}
+	return string(match[1]), nil
 }

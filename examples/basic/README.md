@@ -33,6 +33,7 @@ From `examples/basic`, regenerate the client and try the example commands. Use t
 ```sh
 go run ../.. generate
 go run . create alice@example.test
+go run . find 1
 go run . edit 1 alice.updated@example.test
 go run . delete 1
 ```
@@ -42,5 +43,7 @@ docker compose exec postgres psql -U quartz -d quartz_example -c '\d "User"'
 ```
 
 Run `go run ../.. panel` from this directory, then open [127.0.0.1:5556](http://127.0.0.1:5556) to browse the database. Press `Ctrl+C` to stop the panel.
+
+To try migration planning, add a nullable field such as `String? nickname` to `User`. Run `go run ../.. migrate plan add_nickname`, review the drafted SQL, and run `go run ../.. migrate apply`. Regenerate the client after updating the database.
 
 Run `docker compose down` to stop PostgreSQL. Docker keeps the database in the example's named volume for later runs.

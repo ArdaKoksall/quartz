@@ -34,6 +34,7 @@ public final class QuartzHighlighterFactory extends SyntaxHighlighterFactory {
             Map.entry(QuartzLexer.LEFT_PAREN, DefaultLanguageHighlighterColors.PARENTHESES),
             Map.entry(QuartzLexer.RIGHT_PAREN, DefaultLanguageHighlighterColors.PARENTHESES),
             Map.entry(QuartzLexer.COLON, DefaultLanguageHighlighterColors.OPERATION_SIGN),
+            Map.entry(QuartzLexer.PUNCTUATION, DefaultLanguageHighlighterColors.OPERATION_SIGN),
             Map.entry(TokenType.BAD_CHARACTER, HighlighterColors.BAD_CHARACTER)
         );
 

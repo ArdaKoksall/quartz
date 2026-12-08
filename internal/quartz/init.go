@@ -4,19 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Init creates the target database if needed and applies the initial migration.
+// Init creates the target database if needed and applies workspace migrations.
 func Init(ctx context.Context) (string, error) {
 	config, err := loadDatabaseConfig()
 	if err != nil {
 		return "", err
 	}
-	migrationSQL, err := loadInitialMigration(ctx)
+	if err := ensureInitialMigration(ctx); err != nil {
+		return "", err
+	}
+	migrations, err := readMigrations()
 	if err != nil {
 		return "", err
 	}
@@ -34,18 +36,8 @@ func Init(ctx context.Context) (string, error) {
 	}
 	defer conn.Close(context.Background())
 
-	if strings.TrimSpace(migrationSQL) != "" {
-		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			// Serialize Quartz initializations against the same database.
-			if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('quartz init'))"); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, migrationSQL)
-			return err
-		})
-		if err != nil {
-			return "", fmt.Errorf("apply %s migration: %w", initialMigrationDirName, err)
-		}
+	if err := applyMigrations(ctx, conn, migrations, false); err != nil {
+		return "", err
 	}
 	return config.Database, nil
 }

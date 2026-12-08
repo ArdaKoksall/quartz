@@ -1,0 +1,87 @@
+name: Quartz
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: quartz
+          POSTGRES_PASSWORD: quartz_test
+          POSTGRES_DB: postgres
+        ports: [5432/tcp]
+        options: >-
+          --health-cmd "pg_isready -U quartz"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: Test Go and PostgreSQL
+        env:
+          QUARTZ_TEST_DATABASE_URL: postgres://quartz:quartz_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: |
+          go test -race ./...
+          go vet ./...
+          go generate ./examples/basic
+          git diff --exit-code -- examples/basic/quartzgen/client.go
+      - name: Test VS Code package
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm test
+          npm run package -- --out "$RUNNER_TEMP/quartz-smoke.vsix"
+      - name: Build release bundles
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/package-release.sh "$TAG"
+      - uses: actions/upload-artifact@v6
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: quartz-release
+          path: dist/
+          if-no-files-found: error
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: quartz-release
+          path: dist/
+      - name: Create or refresh the release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == "true" ]]; then
+              gh release upload "$TAG" dist/* --clobber
+            fi
+          else
+            gh release create "$TAG" dist/* --draft --verify-tag --title "Quartz $TAG" --generate-notes
+          fi

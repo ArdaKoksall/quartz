@@ -1,0 +1,78 @@
+{
+  "name": "quartz",
+  "displayName": "Quartz",
+  "description": "Quartz schema, configuration, migration highlighting, and Go client tools.",
+  "version": "0.1.0",
+  "publisher": "quartz-tools",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ArdaKoksall/quartz.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "icon": "images/quartz.png",
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Highlighting and snippets are available. Running the Quartz CLI requires a trusted workspace."
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "quartz",
+        "aliases": ["Quartz", "quartz"],
+        "extensions": [".quartz"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./images/quartz.png", "dark": "./images/quartz.png" }
+      }
+    ],
+    "grammars": [
+      { "language": "quartz", "scopeName": "source.quartz", "path": "./syntaxes/quartz.tmLanguage.json" }
+    ],
+    "snippets": [
+      { "language": "quartz", "path": "./snippets/quartz.json" }
+    ],
+    "commands": [
+      { "command": "quartz.validate", "category": "Quartz", "title": "Validate Workspace" },
+      { "command": "quartz.generate", "category": "Quartz", "title": "Generate Go Client" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "quartz.validate", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.generate", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" }
+      ]
+    },
+    "problemMatchers": [
+      {
+        "name": "quartz",
+        "owner": "quartz",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^quartz (?:validate|generate): (.+):(\\d+):(\\d+): (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "message": 4
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test",
+    "vscode:prepublish": "node scripts/copy-assets.js",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  },
+  "overrides": {
+    "@vscode/vsce": { "minimatch": "11.0.11" }
+  }
+}

@@ -31,6 +31,27 @@ func bind(args *[]any, value any) string {
 	return "$" + strconv.Itoa(len(*args))
 }
 
+func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
+	if limit < 0 || limit > 100 || offset < 0 {
+		return nil, errors.New("list requires a limit between 0 and 100 and a nonnegative offset")
+	}
+	if limit == 0 {
+		limit = 50
+	}
+	query, ok := db.(interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	})
+	if !ok {
+		return nil, errors.New("list requires a database that implements Query")
+	}
+	sql += " LIMIT " + bind(&args, limit) + " OFFSET " + bind(&args, offset)
+	rows, err := query.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+}
+
 type User struct {
 	ID    int32  `json:"id"`
 	Email string `json:"email"`
@@ -61,6 +82,34 @@ func (q UserQueries) CreateOne(ctx context.Context, data UserCreate) (User, erro
 	return scanUser(q.db.QueryRow(ctx, sql+" RETURNING \"id\", \"email\"", args...))
 }
 
+type UserFilter struct {
+	ID    *int32
+	Email *string
+}
+
+type UserFindMany struct {
+	Where  UserFilter
+	Limit  int
+	Offset int
+}
+
+func (q UserQueries) FindMany(ctx context.Context, options UserFindMany) ([]User, error) {
+	sql := "SELECT \"id\", \"email\" FROM \"User\""
+	var args []any
+	var filters []string
+	if filter := options.Where.ID; filter != nil {
+		filters = append(filters, "\"id\" = "+bind(&args, *filter))
+	}
+	if filter := options.Where.Email; filter != nil {
+		filters = append(filters, "\"email\" = "+bind(&args, *filter))
+	}
+	if len(filters) > 0 {
+		sql += " WHERE " + strings.Join(filters, " AND ")
+	}
+	sql += " ORDER BY \"id\""
+	return listRows(ctx, q.db, sql, args, options.Limit, options.Offset, scanUser)
+}
+
 type UserWhereUnique struct {
 	column string
 	value  any
@@ -72,6 +121,14 @@ func UserByID(value int32) UserWhereUnique {
 
 func UserByEmail(value string) UserWhereUnique {
 	return UserWhereUnique{column: "\"email\"", value: value}
+}
+
+func (q UserQueries) FindOne(ctx context.Context, where UserWhereUnique) (User, error) {
+	if where.column == "" {
+		return User{}, errors.New("find User requires a unique selector")
+	}
+	sql := "SELECT \"id\", \"email\" FROM \"User\" WHERE " + where.column + " = $1"
+	return scanUser(q.db.QueryRow(ctx, sql, where.value))
 }
 
 type UserUpdate struct {

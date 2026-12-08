@@ -19,6 +19,7 @@ final class QuartzLexer extends LexerBase {
     static final IElementType LEFT_PAREN = element("LEFT_PAREN");
     static final IElementType RIGHT_PAREN = element("RIGHT_PAREN");
     static final IElementType COLON = element("COLON");
+    static final IElementType PUNCTUATION = element("PUNCTUATION");
 
     private CharSequence buffer = "";
     private int bufferEnd;
@@ -48,6 +49,7 @@ final class QuartzLexer extends LexerBase {
             case '(' -> LEFT_PAREN;
             case ')' -> RIGHT_PAREN;
             case ':' -> COLON;
+            case '?', '.' -> PUNCTUATION;
             case '"' -> readString();
             case '/' -> readComment();
             case '@' -> {
@@ -73,7 +75,7 @@ final class QuartzLexer extends LexerBase {
         readIdentifier();
         return switch (buffer.subSequence(tokenStart, tokenEnd).toString()) {
             case "table" -> TABLE;
-            case "Int", "String" -> TYPE;
+            case "Int", "String", "Boolean", "Float", "DateTime" -> TYPE;
             case "env", "autoinc" -> followedBy('(') ? FUNCTION : IDENTIFIER;
             case "databaseUrl", "createdAt", "name", "createdBy" -> followedBy(':') ? PROPERTY : IDENTIFIER;
             default -> IDENTIFIER;

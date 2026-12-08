@@ -1,0 +1,17 @@
+{
+  "Table": {
+    "prefix": "table",
+    "body": ["table ${1:Name} {", "  Int id: @id @default(autoinc())", "  $0", "}"],
+    "description": "Declare a table with an identity primary key"
+  },
+  "Foreign key": {
+    "prefix": "references",
+    "body": ["${1:Int} ${2:field}: @references(${3:Table}.${4:id})"],
+    "description": "Reference a unique field on another table"
+  },
+  "Database URL": {
+    "prefix": "databaseUrl",
+    "body": ["databaseUrl: env(\"${1:DATABASE_URL}\")"],
+    "description": "Read the PostgreSQL URL from the environment"
+  }
+}

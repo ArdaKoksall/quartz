@@ -1,4 +1,4 @@
-module quartz
+module github.com/ArdaKoksall/quartz
 
 go 1.27
 

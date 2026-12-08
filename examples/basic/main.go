@@ -11,12 +11,13 @@ import (
 	"strconv"
 	"time"
 
-	"quartz/examples/basic/quartzgen"
-	"quartz/internal/quartz"
+	"github.com/ArdaKoksall/quartz/examples/basic/quartzgen"
+	"github.com/ArdaKoksall/quartz/internal/quartz"
 )
 
 const usage = `Usage:
   basic create <email>
+  basic find <id>
   basic edit <id> <email>
   basic delete <id>`
 
@@ -34,7 +35,7 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) (quartzgen.User, error) {
-	argumentCounts := map[string]int{"create": 2, "edit": 3, "delete": 2}
+	argumentCounts := map[string]int{"create": 2, "find": 2, "edit": 3, "delete": 2}
 	if len(args) == 0 || len(args) != argumentCounts[args[0]] {
 		return quartzgen.User{}, errors.New(usage)
 	}
@@ -57,6 +58,8 @@ func run(ctx context.Context, args []string) (quartzgen.User, error) {
 	switch args[0] {
 	case "create":
 		return client.User.CreateOne(ctx, quartzgen.UserCreate{Email: args[1]})
+	case "find":
+		return client.User.FindOne(ctx, quartzgen.UserByID(id))
 	case "edit":
 		email := args[2]
 		return client.User.UpdateOne(ctx, quartzgen.UserByID(id), quartzgen.UserUpdate{Email: &email})

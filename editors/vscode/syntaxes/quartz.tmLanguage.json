@@ -1,0 +1,40 @@
+{
+  "name": "Quartz",
+  "scopeName": "source.quartz",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    {
+      "match": "(?<![\\p{L}\\p{Nd}_])(table)\\s+([\\p{L}_][\\p{L}\\p{Nd}_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.table.quartz" },
+        "2": { "name": "entity.name.type.table.quartz" }
+      }
+    },
+    { "name": "support.type.quartz", "match": "\\b(?:Int|String|Boolean|Float|DateTime)\\b" },
+    { "name": "storage.modifier.quartz", "match": "@[\\p{L}_][\\p{L}\\p{Nd}_]*" },
+    { "name": "support.function.quartz", "match": "\\b(?:env|autoinc)(?=\\s*\\()" },
+    {
+      "match": "^\\s*(databaseUrl|createdAt|name|createdBy)(?=\\s*:)",
+      "captures": { "1": { "name": "variable.other.property.quartz" } }
+    },
+    { "name": "punctuation.separator.quartz", "match": "[:?.]" },
+    { "name": "punctuation.section.braces.quartz", "match": "[{}()]" }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        { "name": "comment.line.double-slash.quartz", "match": "//.*$" },
+        { "name": "comment.block.quartz", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.quartz",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "name": "constant.character.escape.quartz", "match": "\\\\." }
+      ]
+    }
+  }
+}
