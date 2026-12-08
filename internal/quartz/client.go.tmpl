@@ -1,0 +1,132 @@
+
+package quartzgen
+
+import (
+	"context"
+	{{if .HasKeys}}"errors"{{end}}
+	{{if .HasFields}}"strconv"
+	"strings"{{end}}
+
+	"github.com/jackc/pgx/v5"
+)
+
+// DB is implemented by pgx connections, transactions, and pools.
+type DB interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type Client struct {
+	{{range .Models}}{{.Name}} {{.Name}}Queries
+	{{end}}
+}
+
+func New(db DB) *Client {
+	return &Client{
+		{{range .Models}}{{.Name}}: {{.Name}}Queries{db: db},
+		{{end}}
+	}
+}
+
+{{if .HasFields}}
+func bind(args *[]any, value any) string {
+	*args = append(*args, value)
+	return "$" + strconv.Itoa(len(*args))
+}
+{{end}}
+
+{{range .Models}}
+{{$model := .}}
+type {{.Name}} struct {
+	{{range .Fields}}{{.Name}} {{.Type}} {{.JSONTag}}
+	{{end}}
+}
+
+type {{.Name}}Queries struct { db DB }
+
+type {{.Name}}Create struct {
+	{{range .Fields}}{{.Name}} {{if .Identity}}*{{end}}{{.Type}}
+	{{end}}
+}
+
+func (q {{.Name}}Queries) CreateOne(ctx context.Context, data {{.Name}}Create) ({{.Name}}, error) {
+	sql := {{quote (printf "INSERT INTO %s" .SQLName)}}
+	{{- if .Fields}}
+	var columns, placeholders []string
+	var args []any
+	{{- range .Fields}}
+	{{- if .Identity}}
+	if data.{{.Name}} != nil {
+		columns = append(columns, {{quote .SQLName}})
+		placeholders = append(placeholders, bind(&args, *data.{{.Name}}))
+	}
+	{{- else}}
+	columns = append(columns, {{quote .SQLName}})
+	placeholders = append(placeholders, bind(&args, data.{{.Name}}))
+	{{- end}}
+	{{- end}}
+	if len(columns) == 0 {
+		sql += " DEFAULT VALUES"
+	} else {
+		sql += " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
+	}
+	return scan{{.Name}}(q.db.QueryRow(ctx, sql + {{quote (printf " RETURNING %s" .Returning)}}, args...))
+	{{- else}}
+	return scan{{.Name}}(q.db.QueryRow(ctx, sql + " DEFAULT VALUES RETURNING 1"))
+	{{- end}}
+}
+
+{{if .Keys}}
+type {{.Name}}WhereUnique struct {
+	column string
+	value any
+}
+
+{{range .Keys}}
+func {{$model.Name}}By{{.Name}}(value {{.Type}}) {{$model.Name}}WhereUnique {
+	return {{$model.Name}}WhereUnique{column: {{quote .SQLName}}, value: value}
+}
+{{end}}
+
+type {{.Name}}Update struct {
+	{{range .Fields}}{{.Name}} *{{.Type}}
+	{{end}}
+}
+
+func (q {{.Name}}Queries) UpdateOne(ctx context.Context, where {{.Name}}WhereUnique, data {{.Name}}Update) ({{.Name}}, error) {
+	if where.column == "" {
+		return {{.Name}}{}, errors.New("update {{.Name}} requires a unique selector")
+	}
+	args := []any{where.value}
+	var fields []string
+	{{- range .Fields}}
+	if data.{{.Name}} != nil {
+		fields = append(fields, {{quote (printf "%s = " .SQLName)}} + bind(&args, *data.{{.Name}}))
+	}
+	{{- end}}
+	if len(fields) == 0 {
+		return {{.Name}}{}, errors.New("update {{.Name}} requires at least one field")
+	}
+	sql := {{quote (printf "UPDATE %s SET " .SQLName)}} + strings.Join(fields, ", ") + " WHERE " + where.column + {{quote (printf " = $1 RETURNING %s" .Returning)}}
+	return scan{{.Name}}(q.db.QueryRow(ctx, sql, args...))
+}
+
+func (q {{.Name}}Queries) DeleteOne(ctx context.Context, where {{.Name}}WhereUnique) ({{.Name}}, error) {
+	if where.column == "" {
+		return {{.Name}}{}, errors.New("delete {{.Name}} requires a unique selector")
+	}
+	sql := {{quote (printf "DELETE FROM %s WHERE " .SQLName)}} + where.column + {{quote (printf " = $1 RETURNING %s" .Returning)}}
+	return scan{{.Name}}(q.db.QueryRow(ctx, sql, where.value))
+}
+{{end}}
+
+func scan{{.Name}}(row pgx.Row) ({{.Name}}, error) {
+	var result {{.Name}}
+	{{- if .Fields}}
+	err := row.Scan({{range $index, $field := .Fields}}{{if $index}}, {{end}}&result.{{$field.Name}}{{end}})
+	{{- else}}
+	var inserted int
+	err := row.Scan(&inserted)
+	{{- end}}
+	return result, err
+}
+{{end}}

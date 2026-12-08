@@ -1,0 +1,11 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Quartz Create User" type="GoApplicationRunConfiguration" factoryName="Go Application">
+    <module name="quartz" />
+    <working_directory value="$PROJECT_DIR$/examples/basic" />
+    <parameters value="create &quot;$Prompt:Email:alice@example.test$&quot;" />
+    <kind value="PACKAGE" />
+    <package value="quartz/examples/basic" />
+    <directory value="$PROJECT_DIR$/examples/basic" />
+    <method v="2" />
+  </configuration>
+</component>

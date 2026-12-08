@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Quartz Panel</title>
+  <link rel="icon" href="/logo.png" type="image/png">
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar" aria-label="Database tables">
+      <div class="brand">
+        <img src="/logo.png" width="40" height="40" alt="">
+        <div><strong>Quartz</strong><span>Database panel</span></div>
+      </div>
+      <div class="sidebar-body">
+        <div class="sidebar-heading"><h2>Tables &amp; views</h2><span id="table-count" class="count"></span></div>
+        <label class="search sidebar-search"><i aria-hidden="true"></i><input id="table-search" type="search" placeholder="Find a table…" aria-label="Find a table"></label>
+        <nav id="relations" class="relations" aria-label="Tables and views" aria-live="polite"></nav>
+      </div>
+      <div class="connection">
+        <span class="connection-dot" id="connection-dot"></span>
+        <div><strong id="database">PostgreSQL</strong><span id="connection-status">Connecting…</span></div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button id="menu" class="button mobile-menu" type="button" aria-controls="sidebar" aria-expanded="false">Tables</button>
+        <div class="breadcrumb" id="breadcrumb">Database</div>
+        <button id="refresh" class="button" type="button"><span class="refresh-icon" aria-hidden="true">↻</span> Refresh</button>
+      </header>
+
+      <main class="workspace">
+        <div class="page-heading">
+          <div class="page-title">
+            <div class="relation-tile" aria-hidden="true"><i class="grid-icon"></i></div>
+            <div class="page-name"><p id="relation-context" class="relation-context">PostgreSQL</p><h1 id="title">Database</h1></div>
+          </div>
+          <span class="readonly"><i aria-hidden="true"></i>Read only</span>
+        </div>
+
+        <section id="browser" class="browser" aria-label="Table browser" hidden>
+          <div class="toolbar">
+            <div class="views" aria-label="Table view">
+              <button id="records-tab" class="view-button" type="button" aria-pressed="true">Records</button>
+              <button id="columns-tab" class="view-button" type="button" aria-pressed="false">Columns <span class="column-count" id="column-count"></span></button>
+            </div>
+            <label id="record-search" class="search record-search"><i aria-hidden="true"></i><input id="row-search" type="search" placeholder="Search records…" aria-label="Search records"></label>
+          </div>
+          <div id="data" class="data" aria-busy="false"></div>
+          <footer id="paging" class="paging">
+            <span id="range" class="range" aria-live="polite"></span>
+            <div class="page-controls">
+              <label class="page-size">Rows per page <select id="limit" aria-label="Rows per page"><option>25</option><option>50</option><option>100</option></select></label>
+              <button class="button page-arrow" id="previous" type="button" aria-label="Previous page">‹</button>
+              <button class="button page-arrow" id="next" type="button" aria-label="Next page">›</button>
+            </div>
+          </footer>
+        </section>
+        <section id="message" class="placeholder" aria-live="polite"></section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="record-dialog" class="record-dialog" aria-labelledby="record-title">
+    <div class="dialog-header">
+      <div><p class="relation-context" id="record-table"></p><h2 id="record-title">Record</h2></div>
+      <form method="dialog"><button type="submit" class="button close-button" aria-label="Close record">×</button></form>
+    </div>
+    <dl id="record-fields" class="record-fields"></dl>
+    <footer class="dialog-footer"><span id="copy-status" role="status"></span><button type="button" class="button primary" id="copy-record">Copy JSON</button></footer>
+  </dialog>
+</body>
+</html>
