@@ -1,0 +1,41 @@
+"""Build the Quartz plugin ZIP against an installed GoLand SDK."""
+
+import argparse
+from io import BytesIO
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def build(ide_home: Path, output: Path) -> None:
+    source = Path(__file__).resolve().parent
+    icon = source.parents[1] / "assets" / "quartz-file.png"
+
+    with TemporaryDirectory(prefix="quartz-goland-") as temp:
+        classes = Path(temp)
+        subprocess.run(
+            [str(ide_home / "jbr/bin/javac"), "-proc:none", "-classpath",
+             str(ide_home / "lib/*"), "-d", str(classes),
+             *map(str, sorted((source / "src").rglob("*.java")))],
+            check=True,
+        )
+
+        jar = BytesIO()
+        with ZipFile(jar, "w", ZIP_DEFLATED) as plugin:
+            plugin.write(source / "plugin.xml", "META-INF/plugin.xml")
+            plugin.write(icon, "icons/quartz.png")
+            for entry in sorted(classes.rglob("*.class")):
+                plugin.write(entry, entry.relative_to(classes).as_posix())
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with ZipFile(output, "w", ZIP_DEFLATED) as package:
+            package.writestr("quartz-language/lib/quartz-language.jar", jar.getvalue())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ide_home", type=Path, help="GoLand installation directory")
+    parser.add_argument("output", type=Path, help="Path for the plugin ZIP")
+    args = parser.parse_args()
+    build(args.ide_home.resolve(), args.output.resolve())

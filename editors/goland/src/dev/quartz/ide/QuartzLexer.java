@@ -1,0 +1,154 @@
+package dev.quartz.ide;
+
+import com.intellij.lexer.LexerBase;
+import com.intellij.psi.TokenType;
+import com.intellij.psi.tree.IElementType;
+
+final class QuartzLexer extends LexerBase {
+    static final IElementType TABLE = element("TABLE");
+    static final IElementType TYPE = element("TYPE");
+    static final IElementType FUNCTION = element("FUNCTION");
+    static final IElementType PROPERTY = element("PROPERTY");
+    static final IElementType IDENTIFIER = element("IDENTIFIER");
+    static final IElementType DIRECTIVE = element("DIRECTIVE");
+    static final IElementType STRING = element("STRING");
+    static final IElementType LINE_COMMENT = element("LINE_COMMENT");
+    static final IElementType BLOCK_COMMENT = element("BLOCK_COMMENT");
+    static final IElementType LEFT_BRACE = element("LEFT_BRACE");
+    static final IElementType RIGHT_BRACE = element("RIGHT_BRACE");
+    static final IElementType LEFT_PAREN = element("LEFT_PAREN");
+    static final IElementType RIGHT_PAREN = element("RIGHT_PAREN");
+    static final IElementType COLON = element("COLON");
+
+    private CharSequence buffer = "";
+    private int bufferEnd;
+    private int tokenStart;
+    private int tokenEnd;
+    private IElementType token;
+
+    @Override
+    public void start(CharSequence buffer, int startOffset, int endOffset, int initialState) {
+        this.buffer = buffer;
+        bufferEnd = endOffset;
+        tokenEnd = startOffset;
+        advance();
+    }
+
+    @Override
+    public void advance() {
+        tokenStart = tokenEnd;
+        if (tokenStart == bufferEnd) {
+            token = null;
+            return;
+        }
+        char first = buffer.charAt(tokenEnd++);
+        token = switch (first) {
+            case '{' -> LEFT_BRACE;
+            case '}' -> RIGHT_BRACE;
+            case '(' -> LEFT_PAREN;
+            case ')' -> RIGHT_PAREN;
+            case ':' -> COLON;
+            case '"' -> readString();
+            case '/' -> readComment();
+            case '@' -> {
+                readIdentifier();
+                yield DIRECTIVE;
+            }
+            default -> readWord();
+        };
+    }
+
+    private IElementType readWord() {
+        int first = codePointAt(tokenStart);
+        if (Character.isWhitespace(first) || (tokenStart == 0 && first == '\ufeff')) {
+            while (tokenEnd < bufferEnd && Character.isWhitespace(buffer.charAt(tokenEnd))) {
+                tokenEnd++;
+            }
+            return TokenType.WHITE_SPACE;
+        }
+        tokenEnd = tokenStart + Character.charCount(first);
+        if (first != '_' && !Character.isLetter(first)) {
+            return TokenType.BAD_CHARACTER;
+        }
+        readIdentifier();
+        return switch (buffer.subSequence(tokenStart, tokenEnd).toString()) {
+            case "table" -> TABLE;
+            case "Int", "String" -> TYPE;
+            case "env", "autoinc" -> followedBy('(') ? FUNCTION : IDENTIFIER;
+            case "databaseUrl", "createdAt", "name", "createdBy" -> followedBy(':') ? PROPERTY : IDENTIFIER;
+            default -> IDENTIFIER;
+        };
+    }
+
+    private boolean followedBy(char expected) {
+        int offset = tokenEnd;
+        while (offset < bufferEnd && Character.isWhitespace(buffer.charAt(offset))) {
+            offset++;
+        }
+        return offset < bufferEnd && buffer.charAt(offset) == expected;
+    }
+
+    private void readIdentifier() {
+        while (tokenEnd < bufferEnd) {
+            int current = codePointAt(tokenEnd);
+            if (current != '_' && !Character.isLetterOrDigit(current)) {
+                return;
+            }
+            tokenEnd += Character.charCount(current);
+        }
+    }
+
+    private IElementType readString() {
+        while (tokenEnd < bufferEnd && !atLineBreak()) {
+            char current = buffer.charAt(tokenEnd++);
+            if (current == '"') {
+                break;
+            }
+            if (current == '\\' && tokenEnd < bufferEnd && !atLineBreak()) {
+                tokenEnd++;
+            }
+        }
+        return STRING;
+    }
+
+    private IElementType readComment() {
+        if (tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '/') {
+            tokenEnd++;
+            while (tokenEnd < bufferEnd && !atLineBreak()) {
+                tokenEnd++;
+            }
+            return LINE_COMMENT;
+        }
+        if (tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '*') {
+            tokenEnd++;
+            while (tokenEnd < bufferEnd) {
+                if (buffer.charAt(tokenEnd++) == '*' && tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '/') {
+                    tokenEnd++;
+                    break;
+                }
+            }
+            return BLOCK_COMMENT;
+        }
+        return TokenType.BAD_CHARACTER;
+    }
+
+    private boolean atLineBreak() {
+        char character = buffer.charAt(tokenEnd);
+        return character == '\r' || character == '\n';
+    }
+
+    private int codePointAt(int offset) {
+        return offset + 1 < bufferEnd ? Character.codePointAt(buffer, offset) : buffer.charAt(offset);
+    }
+
+    private static IElementType element(String name) {
+        return new IElementType(name, QuartzLanguage.INSTANCE);
+    }
+
+    @Override public int getState() { return 0; }
+    @Override public IElementType getTokenType() { return token; }
+    @Override public int getTokenStart() { return tokenStart; }
+    @Override public int getTokenEnd() { return tokenEnd; }
+    @Override public CharSequence getBufferSequence() { return buffer; }
+    @Override public int getBufferEnd() { return bufferEnd; }
+}
