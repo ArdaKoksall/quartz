@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40" fill="none">
+  <!-- Center tall crystal -->
+  <polygon points="20,3 15,9 13,34 17,34" fill="#9C52DC"/>
+  <polygon points="20,3 22,10 17,10" fill="#D8B8FA"/>
+  <polygon points="20,3 24,9 22,10" fill="#7C1BB5"/>
+  <polygon points="17,10 22,10 19.5,33 14.5,33" fill="#D8B8FA"/>
+  <polygon points="22,10 24,9 21,33 19.5,33" fill="#63089E"/>
+
+  <!-- Right tall crystal -->
+  <polygon points="31,5 25.5,10 20.5,32 23,32" fill="#9C52DC"/>
+  <polygon points="31,5 32.5,12 28,11" fill="#D8B8FA"/>
+  <polygon points="31,5 34.5,11 32.5,12" fill="#7C1BB5"/>
+  <polygon points="28,11 32.5,12 26,33 21.5,32" fill="#D8B8FA"/>
+  <polygon points="32.5,12 34.5,11 28,33 26,33" fill="#63089E"/>
+
+  <!-- Left small crystal -->
+  <polygon points="7,18 4.5,23 8.5,34 10,34" fill="#9C52DC"/>
+  <polygon points="7,18 7.5,22 4.5,23" fill="#7C1BB5"/>
+  <polygon points="7,18 10,21.5 7.5,22" fill="#B678EC"/>
+  <polygon points="4.5,23 9.5,21.5 13.5,33 9.5,34" fill="#D8B8FA"/>
+  <polygon points="9.5,21.5 11,22 14.5,33 13.5,33" fill="#63089E"/>
+
+  <!-- Base crystal facets -->
+  <polygon points="3.5,34.5 6.5,31.5 12,35.5 5,36.5" fill="#B678EC"/>
+  <polygon points="5,36.5 12,35.5 13,36.5" fill="#D8B8FA"/>
+  <polygon points="10.5,35.5 18.5,27.5 17,34 13,36.5" fill="#B678EC"/>
+  <polygon points="18.5,27.5 23.5,33.5 16.5,36.5 17,34" fill="#7C1BB5"/>
+  <polygon points="16.5,36.5 21,33 26,35 21.5,36.5" fill="#B678EC"/>
+  <polygon points="21.5,36.5 26,35 29.5,36.5" fill="#63089E"/>
+  <polygon points="23.5,33.5 29.5,27.5 34,33 26,35" fill="#B678EC"/>
+  <polygon points="29.5,27.5 34.5,31.5 36.5,34.5 34,33" fill="#9C52DC"/>
+  <polygon points="26,35 34,33 33,36.5 29.5,36.5" fill="#D8B8FA"/>
+  <polygon points="34,33 36.5,34.5 34.5,36.5 33,36.5" fill="#63089E"/>
+</svg>

@@ -1,9 +1,23 @@
 <idea-plugin>
   <id>dev.quartz.file-icons</id>
-  <name>Quartz for GoLand</name>
+  <name>Quartz</name>
   <version>0.2.0</version>
-  <vendor>Quartz</vendor>
-  <description>Adds the Quartz file type, crystal icon, and syntax highlighting for .quartz files.</description>
+  <vendor url="https://github.com/ArdaKoksall/quartz">Quartz</vendor>
+  <description><![CDATA[
+    <p>Language support for <a href="https://github.com/ArdaKoksall/quartz">Quartz</a>, the schema and data toolkit for Go and PostgreSQL.</p>
+    <ul>
+      <li>Registers the <code>.quartz</code> file type with the Quartz crystal icon</li>
+      <li>Syntax highlighting for tables, enums, scalar types, directives, comments, and strings</li>
+      <li>Automatic brace and parenthesis matching</li>
+    </ul>
+  ]]></description>
+  <change-notes><![CDATA[
+    <p><b>0.2.0</b></p>
+    <ul>
+      <li>Added syntax highlighting for <code>enum</code>, <code>BigInt</code>, <code>Decimal</code>, <code>UUID</code>, <code>Bytes</code>, <code>Json</code>, <code>now()</code>, <code>uuid()</code>, <code>onDelete</code>, <code>onUpdate</code>, and table-level <code>@@index</code> / <code>@@unique</code> directives.</li>
+      <li>Added JetBrains Marketplace icon and metadata.</li>
+    </ul>
+  ]]></change-notes>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
   <extensions defaultExtensionNs="com.intellij">

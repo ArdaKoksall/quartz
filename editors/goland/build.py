@@ -24,6 +24,7 @@ def build(ide_home: Path, output: Path) -> None:
         jar = BytesIO()
         with ZipFile(jar, "w", ZIP_DEFLATED) as plugin:
             plugin.write(source / "plugin.xml", "META-INF/plugin.xml")
+            plugin.write(source / "pluginIcon.svg", "META-INF/pluginIcon.svg")
             plugin.write(source.parents[1] / "LICENSE", "META-INF/LICENSE")
             plugin.write(icon, "icons/quartz.png")
             for entry in sorted(classes.rglob("*.class")):
