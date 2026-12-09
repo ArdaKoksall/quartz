@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/joho/godotenv"
+
 	"github.com/ArdaKoksall/quartz/examples/basic/quartzgen"
-	"github.com/ArdaKoksall/quartz/internal/quartz"
 )
 
 const usage = `Usage:
@@ -48,7 +50,12 @@ func run(ctx context.Context, args []string) (quartzgen.User, error) {
 		id = int32(parsed)
 	}
 
-	db, err := quartz.Connect(ctx)
+	_ = godotenv.Load()
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		return quartzgen.User{}, errors.New("set DATABASE_URL in the environment or .env")
+	}
+	db, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		return quartzgen.User{}, fmt.Errorf("connect to the example database: %w", err)
 	}

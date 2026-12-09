@@ -49,10 +49,13 @@ final class QuartzLexer extends LexerBase {
             case '(' -> LEFT_PAREN;
             case ')' -> RIGHT_PAREN;
             case ':' -> COLON;
-            case '?', '.' -> PUNCTUATION;
+            case '?', '.', ',' -> PUNCTUATION;
             case '"' -> readString();
             case '/' -> readComment();
             case '@' -> {
+                if (tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '@') {
+                    tokenEnd++;
+                }
                 readIdentifier();
                 yield DIRECTIVE;
             }
@@ -74,10 +77,10 @@ final class QuartzLexer extends LexerBase {
         }
         readIdentifier();
         return switch (buffer.subSequence(tokenStart, tokenEnd).toString()) {
-            case "table" -> TABLE;
-            case "Int", "String", "Boolean", "Float", "DateTime" -> TYPE;
-            case "env", "autoinc" -> followedBy('(') ? FUNCTION : IDENTIFIER;
-            case "databaseUrl", "createdAt", "name", "createdBy" -> followedBy(':') ? PROPERTY : IDENTIFIER;
+            case "table", "enum" -> TABLE;
+            case "Int", "BigInt", "String", "Boolean", "Float", "Decimal", "DateTime", "UUID", "Bytes", "Json" -> TYPE;
+            case "env", "autoinc", "now", "uuid" -> followedBy('(') ? FUNCTION : IDENTIFIER;
+            case "databaseUrl", "createdAt", "name", "createdBy", "onDelete", "onUpdate" -> followedBy(':') ? PROPERTY : IDENTIFIER;
             default -> IDENTIFIER;
         };
     }

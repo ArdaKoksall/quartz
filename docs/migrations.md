@@ -8,11 +8,22 @@ Use one Quartz workspace per database. Quartz plans against the connection's cur
 
 ## Follow-up migrations
 
-`quartz migrate plan <name>` compares declared tables with the development database after all checked-in migrations are applied. It writes the next numbered directory when it finds supported additions. Open the drafted SQL before applying it.
+`quartz migrate plan <name>` compares declared enums, tables, columns, defaults, foreign keys, and indexes with the development database after all checked-in migrations are applied. It writes the next numbered directory when it finds supported additions:
 
-For a change that needs custom SQL, create a directory with the next unused integer and a lowercase snake-case name. For example, after `1_add_posts`, create `quartz/migrations/2_backfill_titles/migration.sql`. Follow-up metadata is optional when writing the SQL by hand. Keep the final table definition in `quartz/schema.quartz` in sync with the SQL.
+- New enums and new values added to existing enums
+- New tables (including defaults, foreign keys with referential actions, and indexes)
+- New nullable columns or new non-nullable columns with a `@default(...)`
+- New foreign keys, `@index`, `@@index(...)`, and `@@unique(...)` constraints
 
-Planning examines tables declared in the current schema. Quartz reports incompatible changes within those tables, and entire-table removals require authored SQL. The planner uses actual PostgreSQL state, so use a development database built from the committed migrations when drafting changes.
+Run `quartz migrate plan --dry-run` to preview the planned SQL on stdout without creating a migration directory. Open any drafted `migration.sql` before applying it.
+
+For a change that needs custom SQL (such as renames, drops, type changes, or backfills), run `quartz migrate new <name>` to create the next numbered migration directory and edit its `migration.sql`. Follow-up metadata is optional when writing files by hand. Keep the final definition in `quartz/schema.quartz` in sync with the SQL.
+
+Planning examines enums and tables declared in the current schema. Quartz reports the specific mismatch when an existing column differs from the schema, and entire-table removals require authored SQL. The planner uses actual PostgreSQL state, so use a development database built from the committed migrations when drafting changes.
+
+## Introspect an existing database
+
+Run `quartz introspect` to generate a Quartz schema from the current PostgreSQL database and print it to stdout, or `quartz introspect --write` to write `quartz/schema.quartz` directly.
 
 ## Apply and deploy
 

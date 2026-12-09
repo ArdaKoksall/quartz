@@ -23,8 +23,26 @@ import (
 //go:embed panel/index.html panel/panel.css panel/panel.js
 var panelFiles embed.FS
 
-// Panel serves the workspace database browser on the local machine.
+const defaultPanelAddr = "127.0.0.1:5556"
+
+// Panel serves the workspace database browser on 127.0.0.1:5556.
 func Panel(ctx context.Context, output io.Writer) error {
+	return PanelWithAddr(ctx, output, defaultPanelAddr)
+}
+
+// PanelWithAddr serves the workspace database browser on the given local address.
+func PanelWithAddr(ctx context.Context, output io.Writer, addr string) error {
+	if addr == "" {
+		addr = defaultPanelAddr
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid panel address %q: expected host:port (for example %s)", addr, defaultPanelAddr)
+	}
+	if !isLoopbackHost(host) {
+		return fmt.Errorf("panel address %q must use a local loopback host (127.0.0.1, localhost, or ::1)", addr)
+	}
+
 	database, err := loadDatabaseConfig()
 	if err != nil {
 		return err
@@ -34,6 +52,9 @@ func Panel(ctx context.Context, output io.Writer) error {
 		return errors.New("invalid PostgreSQL connection configuration for the panel")
 	}
 	config.ConnConfig = database
+	if config.ConnConfig.RuntimeParams == nil {
+		config.ConnConfig.RuntimeParams = make(map[string]string)
+	}
 	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
 	config.MaxConns = 4
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -48,9 +69,13 @@ func Panel(ctx context.Context, output io.Writer) error {
 		return fmt.Errorf("connect to database %q: %w", database.Database, err)
 	}
 
-	listener, err := net.Listen("tcp4", "127.0.0.1:5556")
+	network := "tcp4"
+	if host == "::1" {
+		network = "tcp6"
+	}
+	listener, err := net.Listen(network, addr)
 	if err != nil {
-		return fmt.Errorf("listen on 127.0.0.1:5556: %w", err)
+		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	address := listener.Addr().String()
 	store := panelStore{database: database.Database, pool: pool}
@@ -71,6 +96,14 @@ func Panel(ctx context.Context, output io.Writer) error {
 	return nil
 }
 
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s panelStore) handler(address string) http.Handler {
 	files, _ := fs.Sub(panelFiles, "panel")
 	mux := http.NewServeMux()
@@ -81,8 +114,9 @@ func (s panelStore) handler(address string) http.Handler {
 	})
 	mux.HandleFunc("GET /api/tables", s.serveRelations)
 	mux.HandleFunc("GET /api/tables/{id}", s.servePage)
+	mux.HandleFunc("GET /api/migrations", s.serveMigrations)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != address {
+		if !allowedPanelHost(r.Host, address) {
 			http.Error(w, "Use the local address printed by Quartz.", http.StatusForbidden)
 			return
 		}
@@ -107,6 +141,15 @@ func (s panelStore) serveRelations(w http.ResponseWriter, r *http.Request) {
 	}{s.database, relations})
 }
 
+func (s panelStore) serveMigrations(w http.ResponseWriter, r *http.Request) {
+	history, err := s.migrations(r.Context())
+	if err != nil {
+		writePanelError(w, err)
+		return
+	}
+	writePanelJSON(w, http.StatusOK, history)
+}
+
 func (s panelStore) servePage(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseUint(r.PathValue("id"), 10, 32)
 	if err != nil {
@@ -127,6 +170,19 @@ func (s panelStore) servePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writePanelJSON(w, http.StatusOK, page)
+}
+
+func allowedPanelHost(host, address string) bool {
+	if host == address {
+		return true
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	return host == net.JoinHostPort("localhost", port) ||
+		host == net.JoinHostPort("127.0.0.1", port) ||
+		host == net.JoinHostPort("::1", port)
 }
 
 func panelInt(value string, fallback, low, high int) int {

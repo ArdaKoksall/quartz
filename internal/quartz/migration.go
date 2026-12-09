@@ -36,11 +36,11 @@ type migration struct {
 func ensureInitialMigration(ctx context.Context) error {
 	migrationDir := filepath.Join(migrationsDir, initialMigrationDirName)
 	if _, err := os.Stat(migrationDir); errors.Is(err, os.ErrNotExist) {
-		tables, err := readSchema()
+		doc, err := readSchema()
 		if err != nil {
 			return err
 		}
-		if err := writeMigration(ctx, migrationDir, initialMigrationName, initialSQL(tables)); err != nil {
+		if err := writeMigration(ctx, migrationDir, initialMigrationName, initialSQL(doc)); err != nil {
 			// Another initializer may have published this migration first.
 			if _, statErr := os.Stat(migrationDir); statErr != nil {
 				return fmt.Errorf("create %s migration: %w", initialMigrationDirName, err)
@@ -49,7 +49,7 @@ func ensureInitialMigration(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	_, err := os.Stat(filepath.Join(migrationDir, migrationMetadataFile))
+	_, err := os.Stat(filepath.Join(migrationDir, migrationSQLFile))
 	return err
 }
 
@@ -118,7 +118,31 @@ func writeMigration(ctx context.Context, migrationDir, name, sql string) error {
 	if err := os.WriteFile(filepath.Join(stagingDir, migrationMetadataFile), []byte(metadata), 0644); err != nil {
 		return err
 	}
+	if err := os.Chmod(stagingDir, 0755); err != nil {
+		return err
+	}
 	return os.Rename(stagingDir, migrationDir)
+}
+
+// NewMigration creates a numbered custom SQL migration template directory.
+func NewMigration(ctx context.Context, name string) (string, error) {
+	if !migrationNamePattern.MatchString(name) {
+		return "", errors.New("migration name must start with a lowercase letter and use up to 63 lowercase letters, digits or underscores")
+	}
+	migrations, err := readMigrations()
+	if err != nil {
+		return "", err
+	}
+	last := migrations[len(migrations)-1].version
+	if last == 1<<63-1 {
+		return "", errors.New("migration version limit reached")
+	}
+	dir := filepath.Join(migrationsDir, fmt.Sprintf("%d_%s", last+1, name))
+	template := fmt.Sprintf("-- Custom migration: %s\n-- Write transactional PostgreSQL statements below.\n", name)
+	if err := writeMigration(ctx, dir, name, template); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, migrationSQLFile), nil
 }
 
 func migrationAuthor(ctx context.Context) string {

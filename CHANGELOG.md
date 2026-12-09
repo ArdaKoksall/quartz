@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Expand the schema language with `BigInt`, `Decimal`, `UUID`, `Bytes`, `Json` (`jsonb`), PostgreSQL `enum` declarations, rich `@default(...)` expressions (`now()`, `uuid()`, literal booleans/numbers/strings/enums), `@references(..., onDelete, onUpdate)`, and single or composite indexes (`@index`, `@@index`, `@@unique`).
+- Upgrade `quartz migrate plan` to handle enums, enum value additions, non-nullable columns with `@default(...)`, foreign key actions, and indexes, with `--dry-run` preview and clearer mismatch diagnostics.
+- Add `quartz fmt [--check]`, `quartz introspect [--write]`, `quartz migrate new <name>`, and configurable `--port`/`--addr` flags for `quartz panel`.
+- Enhance the generated `quartzgen` client with `Exec`/`Query`/`QueryRow` in `DB`, `WithTx`, typed `OrderBy`, `FindFirst`, `Count`, `Exists`, `CreateMany`, `UpdateMany`, `DeleteMany`, `UpsertOne`, enum `Valid()` helpers, and a raised `FindMany` limit ceiling (`1000`).
+- Upgrade Quartz Panel with exact total row counts, sidebar row estimates, FK/Unique/Index inspection with clickable FK links, a Migration History view (`/api/migrations`), CSV/JSON export, light/dark themes, `localhost` Host support, and zero-column table handling.
+- Fix comment parsing in `config.quartz`, migration directory permissions (`0755`), and optional metadata handling in `0_init`.
+- Update the VS Code extension and GoLand plugin for the expanded `.quartz` language.
+
 ## 0.1.0
 
 - Scaffold and validate PostgreSQL workspaces and display the CLI version.

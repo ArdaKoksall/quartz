@@ -5,7 +5,7 @@ This plugin registers `.quartz` as a Quartz file type with the crystal icon. It 
 Get the ZIP from [Quartz on GitHub Releases](https://github.com/ArdaKoksall/quartz/releases) when available, or build it with Python 3 and a GoLand 2026.3 installation.
 
 ```sh
-python3 editors/goland/build.py /path/to/GoLand /tmp/quartz-goland.zip
+python3 editors/goland/build.py /path/to/GoLand /tmp/quartz-goland-v0.2.0.zip
 ```
 
-In GoLand, open **Settings → Plugins → Install Plugin from Disk** and select `quartz-goland.zip` directly. This installer includes the icon and the language support and updates either earlier Quartz plugin version in place.
+In GoLand, open **Settings → Plugins → Install Plugin from Disk** and select `quartz-goland-v0.2.0.zip` directly. This installer includes the icon and the language support.

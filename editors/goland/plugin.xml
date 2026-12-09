@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>dev.quartz.file-icons</id>
   <name>Quartz for GoLand</name>
-  <version>2.0.2</version>
+  <version>0.2.0</version>
   <vendor>Quartz</vendor>
   <description>Adds the Quartz file type, crystal icon, and syntax highlighting for .quartz files.</description>
   <idea-version since-build="263"/>

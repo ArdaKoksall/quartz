@@ -4,10 +4,25 @@
     "body": ["table ${1:Name} {", "  Int id: @id @default(autoinc())", "  $0", "}"],
     "description": "Declare a table with an identity primary key"
   },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Role} {", "  ${2:Admin}", "  ${3:Member}", "}"],
+    "description": "Declare a PostgreSQL enum type"
+  },
   "Foreign key": {
     "prefix": "references",
-    "body": ["${1:Int} ${2:field}: @references(${3:Table}.${4:id})"],
+    "body": ["${1:Int} ${2:field}: @references(${3:Table}.${4:id}, onDelete: ${5|Cascade,SetNull,Restrict,NoAction|})"],
     "description": "Reference a unique field on another table"
+  },
+  "Composite index": {
+    "prefix": "@@index",
+    "body": ["@@index(${1:field1}, ${2:field2})"],
+    "description": "Declare a composite index on a table"
+  },
+  "Composite unique": {
+    "prefix": "@@unique",
+    "body": ["@@unique(${1:field1}, ${2:field2})"],
+    "description": "Declare a composite unique constraint on a table"
   },
   "Database URL": {
     "prefix": "databaseUrl",

@@ -5,20 +5,23 @@
     { "include": "#comment" },
     { "include": "#string" },
     {
-      "match": "(?<![\\p{L}\\p{Nd}_])(table)\\s+([\\p{L}_][\\p{L}\\p{Nd}_]*)",
+      "match": "(?<![\\p{L}\\p{Nd}_])(table|enum)\\s+([\\p{L}_][\\p{L}\\p{Nd}_]*)",
       "captures": {
         "1": { "name": "keyword.declaration.table.quartz" },
         "2": { "name": "entity.name.type.table.quartz" }
       }
     },
-    { "name": "support.type.quartz", "match": "\\b(?:Int|String|Boolean|Float|DateTime)\\b" },
-    { "name": "storage.modifier.quartz", "match": "@[\\p{L}_][\\p{L}\\p{Nd}_]*" },
-    { "name": "support.function.quartz", "match": "\\b(?:env|autoinc)(?=\\s*\\()" },
+    { "name": "support.type.quartz", "match": "\\b(?:Int|BigInt|String|Boolean|Float|Decimal|DateTime|UUID|Bytes|Json)\\b" },
+    { "name": "constant.language.boolean.quartz", "match": "\\b(?:true|false)\\b" },
+    { "name": "constant.numeric.quartz", "match": "(?<![\\p{L}\\p{Nd}_])-?[0-9]+(?:\\.[0-9]+)?\\b" },
+    { "name": "storage.modifier.quartz", "match": "@@[\\p{L}_][\\p{L}\\p{Nd}_]*|@[\\p{L}_][\\p{L}\\p{Nd}_]*" },
+    { "name": "support.function.quartz", "match": "\\b(?:env|autoinc|now|uuid)(?=\\s*\\()" },
     {
-      "match": "^\\s*(databaseUrl|createdAt|name|createdBy)(?=\\s*:)",
+      "match": "(?<![\\p{L}\\p{Nd}_])(databaseUrl|createdAt|name|createdBy|onDelete|onUpdate)(?=\\s*:)",
       "captures": { "1": { "name": "variable.other.property.quartz" } }
     },
-    { "name": "punctuation.separator.quartz", "match": "[:?.]" },
+    { "name": "constant.language.action.quartz", "match": "\\b(?:Cascade|SetNull|Restrict|NoAction)\\b" },
+    { "name": "punctuation.separator.quartz", "match": "[:?.,]" },
     { "name": "punctuation.section.braces.quartz", "match": "[{}()]" }
   ],
   "repository": {

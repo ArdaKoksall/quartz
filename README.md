@@ -7,8 +7,15 @@ Quartz is a schema and data toolkit for Go and PostgreSQL. Describe tables in a 
 Download a CLI archive from [GitHub Releases](https://github.com/ArdaKoksall/quartz/releases), extract it, and put the `quartz` executable on your `PATH`. With Go 1.27 or later, you can install the tagged version directly.
 
 ```sh
-go install github.com/ArdaKoksall/quartz@v0.1.0
+go install github.com/ArdaKoksall/quartz@v0.2.0
 quartz --version
+```
+
+Or pin Quartz per repository with `go tool`:
+
+```sh
+go get -tool github.com/ArdaKoksall/quartz@v0.2.0
+go tool quartz --version
 ```
 
 In a source checkout, run `go install .` from the repository root.
@@ -64,13 +71,16 @@ Edit `quartz/schema.quartz`, then draft additions against an up-to-date developm
 
 ```sh
 quartz validate
+quartz fmt
+quartz migrate plan --dry-run
 quartz migrate plan add_posts
 quartz migrate status
 quartz migrate apply
 quartz generate
 ```
 
-- Planning supports new tables, nullable columns, and foreign keys on those new fields. Renames, drops, type changes, and data backfills use manually written SQL.
+- Planning supports new enums, enum value additions, new tables, nullable columns, non-nullable columns with `@default(...)`, foreign keys (including `onDelete`/`onUpdate` actions), and indexes (`@index`, `@@index`, `@@unique`). Renames, drops, type changes, and data backfills can be scaffolded with `quartz migrate new <name>` and authored in SQL.
+- To adopt an existing database, run `quartz introspect` (or `quartz introspect --write`).
 - Commit the schema, the migration directories, and any generated client tracked by your project. Run `quartz migrate apply` with the same migration files in other environments. See the [migration guide](docs/migrations.md) for directory conventions, deployment, and upgrades from earlier checkouts.
 
 ## Use the Go client
@@ -86,12 +96,14 @@ users, err := client.User.FindMany(ctx, quartzgen.UserFindMany{
 })
 ```
 
-All tables get `CreateOne` and `FindMany`. Tables with an `@id` or `@unique` field also get `FindOne`, `UpdateOne`, and `DeleteOne`. `FindMany` combines equality filters with AND and accepts a limit and offset. A limit of zero selects the default of 50, and the maximum is 100. Unique lookups use pgx's `ErrNoRows` when the record is absent.
+All tables get `CreateOne`, `CreateMany`, `FindMany`, `FindFirst`, `Count`, and `DeleteMany` (plus `UpdateMany` for tables with columns). Tables with an `@id` or `@unique` field also get `FindOne`, `Exists`, `UpdateOne`, `UpsertOne`, and `DeleteOne`. `FindMany` combines equality filters with AND, supports typed `OrderBy`, and accepts a limit and offset (default 50, maximum 1000). Unique lookups and `FindFirst` return pgx's `ErrNoRows` when the record is absent. Pass a transaction to `quartzgen.New(tx)` or `client.WithTx(tx)` for multi-step atomic operations.
+
+Run `quartz panel` (or `quartz panel --port 8080`) to browse tables, views, columns, indexes, foreign keys, and migration history in the local read-only panel with CSV/JSON export and light/dark themes.
 
 ## Editors and development
 
 - [VS Code](editors/vscode/README.md) supports syntax highlighting, snippets, bracket matching, and commands for validation and generation.
 - [GoLand](editors/goland/README.md) supports highlighting, bracket matching, and the Quartz file icon.
-- [Contributing](CONTRIBUTING.md) explains the repository layout and test commands. [Releasing](docs/releasing.md) covers release packages, checks, and publication. [Changelog](CHANGELOG.md) records the first release.
+- [Contributing](CONTRIBUTING.md) explains the repository layout and test commands. [Releasing](docs/releasing.md) covers release packages, checks, and publication. [Changelog](CHANGELOG.md) records release history.
 
 Quartz uses the [MIT License](LICENSE).

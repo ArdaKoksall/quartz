@@ -9,10 +9,13 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // DB is implemented by pgx connections, transactions, and pools.
 type DB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
@@ -26,26 +29,44 @@ func New(db DB) *Client {
 	}
 }
 
+// WithTx returns a new Client bound to the given transaction or connection.
+func (c *Client) WithTx(db DB) *Client {
+	return New(db)
+}
+
 func bind(args *[]any, value any) string {
 	*args = append(*args, value)
 	return "$" + strconv.Itoa(len(*args))
 }
 
+// SortOrder controls ascending or descending ordering in FindMany and FindFirst.
+type SortOrder string
+
+const (
+	Asc  SortOrder = "ASC"
+	Desc SortOrder = "DESC"
+)
+
+func sortDirectionSQL(dir SortOrder) (string, error) {
+	switch dir {
+	case "", Asc:
+		return "ASC", nil
+	case Desc:
+		return "DESC", nil
+	default:
+		return "", errors.New("invalid sort order; expected Asc or Desc")
+	}
+}
+
 func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
-	if limit < 0 || limit > 100 || offset < 0 {
-		return nil, errors.New("list requires a limit between 0 and 100 and a nonnegative offset")
+	if limit < 0 || limit > 1000 || offset < 0 {
+		return nil, errors.New("list requires a limit between 0 and 1000 and a nonnegative offset")
 	}
 	if limit == 0 {
 		limit = 50
 	}
-	query, ok := db.(interface {
-		Query(context.Context, string, ...any) (pgx.Rows, error)
-	})
-	if !ok {
-		return nil, errors.New("list requires a database that implements Query")
-	}
 	sql += " LIMIT " + bind(&args, limit) + " OFFSET " + bind(&args, offset)
-	rows, err := query.Query(ctx, sql, args...)
+	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,33 +103,171 @@ func (q UserQueries) CreateOne(ctx context.Context, data UserCreate) (User, erro
 	return scanUser(q.db.QueryRow(ctx, sql+" RETURNING \"id\", \"email\"", args...))
 }
 
+func (q UserQueries) CreateMany(ctx context.Context, items []UserCreate) ([]User, error) {
+	results := make([]User, 0, len(items))
+	for _, item := range items {
+		created, err := q.CreateOne(ctx, item)
+		if err != nil {
+			return results, err
+		}
+		results = append(results, created)
+	}
+	return results, nil
+}
+
 type UserFilter struct {
 	ID    *int32
 	Email *string
 }
 
+type UserField string
+
+const (
+	UserFieldID    UserField = "ID"
+	UserFieldEmail UserField = "Email"
+)
+
+func (f UserField) sqlColumn() (string, error) {
+	switch f {
+	case UserFieldID:
+		return "\"id\"", nil
+	case UserFieldEmail:
+		return "\"email\"", nil
+	default:
+		return "", errors.New("unknown User field")
+	}
+}
+
+type UserOrderBy struct {
+	Field     UserField
+	Direction SortOrder
+}
+
+func whereUser(where UserFilter, args *[]any) string {
+	var filters []string
+	if filter := where.ID; filter != nil {
+		filters = append(filters, "\"id\" = "+bind(args, *filter))
+	}
+	if filter := where.Email; filter != nil {
+		filters = append(filters, "\"email\" = "+bind(args, *filter))
+	}
+	if len(filters) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(filters, " AND ")
+}
+
+func orderByUser(clauses []UserOrderBy) (string, error) {
+	if len(clauses) == 0 {
+		return " ORDER BY \"id\"", nil
+	}
+	parts := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		col, err := clause.Field.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		dir, err := sortDirectionSQL(clause.Direction)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, col+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", "), nil
+}
+
 type UserFindMany struct {
-	Where  UserFilter
-	Limit  int
-	Offset int
+	Where   UserFilter
+	OrderBy []UserOrderBy
+	Limit   int
+	Offset  int
 }
 
 func (q UserQueries) FindMany(ctx context.Context, options UserFindMany) ([]User, error) {
 	sql := "SELECT \"id\", \"email\" FROM \"User\""
 	var args []any
-	var filters []string
-	if filter := options.Where.ID; filter != nil {
-		filters = append(filters, "\"id\" = "+bind(&args, *filter))
+	sql += whereUser(options.Where, &args)
+	orderSQL, err := orderByUser(options.OrderBy)
+	if err != nil {
+		return nil, err
 	}
-	if filter := options.Where.Email; filter != nil {
-		filters = append(filters, "\"email\" = "+bind(&args, *filter))
-	}
-	if len(filters) > 0 {
-		sql += " WHERE " + strings.Join(filters, " AND ")
-	}
-	sql += " ORDER BY \"id\""
+	sql += orderSQL
 	return listRows(ctx, q.db, sql, args, options.Limit, options.Offset, scanUser)
 }
+
+func (q UserQueries) FindFirst(ctx context.Context, options UserFindMany) (User, error) {
+	if options.Offset < 0 {
+		return User{}, errors.New("find requires a nonnegative offset")
+	}
+	sql := "SELECT \"id\", \"email\" FROM \"User\""
+	var args []any
+	sql += whereUser(options.Where, &args)
+	orderSQL, err := orderByUser(options.OrderBy)
+	if err != nil {
+		return User{}, err
+	}
+	sql += orderSQL
+	sql += " LIMIT 1 OFFSET " + bind(&args, options.Offset)
+	return scanUser(q.db.QueryRow(ctx, sql, args...))
+}
+
+func (q UserQueries) Count(ctx context.Context, where UserFilter) (int64, error) {
+	sql := "SELECT count(*) FROM \"User\""
+	var args []any
+	sql += whereUser(where, &args)
+	var count int64
+	err := q.db.QueryRow(ctx, sql, args...).Scan(&count)
+	return count, err
+}
+
+type UserUpdate struct {
+	ID    *int32
+	Email *string
+}
+
+func setUser(data UserUpdate, args *[]any) []string {
+	var fields []string
+	if data.ID != nil {
+		fields = append(fields, "\"id\" = "+bind(args, *data.ID))
+	}
+	if data.Email != nil {
+		fields = append(fields, "\"email\" = "+bind(args, *data.Email))
+	}
+	return fields
+}
+
+func (q UserQueries) UpdateMany(ctx context.Context, where UserFilter, data UserUpdate) (int64, error) {
+	var args []any
+	fields := setUser(data, &args)
+	if len(fields) == 0 {
+		return 0, errors.New("update User requires at least one field")
+	}
+	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + whereUser(where, &args)
+	tag, err := q.db.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (q UserQueries) DeleteMany(ctx context.Context, where UserFilter) (int64, error) {
+	sql := "DELETE FROM \"User\""
+	var args []any
+	sql += whereUser(where, &args)
+	tag, err := q.db.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+type UserKey struct {
+	column string
+}
+
+var UserKeyID = UserKey{column: "\"id\""}
+
+var UserKeyEmail = UserKey{column: "\"email\""}
 
 type UserWhereUnique struct {
 	column string
@@ -131,9 +290,14 @@ func (q UserQueries) FindOne(ctx context.Context, where UserWhereUnique) (User, 
 	return scanUser(q.db.QueryRow(ctx, sql, where.value))
 }
 
-type UserUpdate struct {
-	ID    *int32
-	Email *string
+func (q UserQueries) Exists(ctx context.Context, where UserWhereUnique) (bool, error) {
+	if where.column == "" {
+		return false, errors.New("exists User requires a unique selector")
+	}
+	sql := "SELECT EXISTS(SELECT 1 FROM \"User\" WHERE " + where.column + " = $1)"
+	var exists bool
+	err := q.db.QueryRow(ctx, sql, where.value).Scan(&exists)
+	return exists, err
 }
 
 func (q UserQueries) UpdateOne(ctx context.Context, where UserWhereUnique, data UserUpdate) (User, error) {
@@ -141,17 +305,37 @@ func (q UserQueries) UpdateOne(ctx context.Context, where UserWhereUnique, data 
 		return User{}, errors.New("update User requires a unique selector")
 	}
 	args := []any{where.value}
-	var fields []string
-	if data.ID != nil {
-		fields = append(fields, "\"id\" = "+bind(&args, *data.ID))
-	}
-	if data.Email != nil {
-		fields = append(fields, "\"email\" = "+bind(&args, *data.Email))
-	}
+	fields := setUser(data, &args)
 	if len(fields) == 0 {
 		return User{}, errors.New("update User requires at least one field")
 	}
 	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + " WHERE " + where.column + " = $1 RETURNING \"id\", \"email\""
+	return scanUser(q.db.QueryRow(ctx, sql, args...))
+}
+
+func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create UserCreate, update UserUpdate) (User, error) {
+	if conflict.column == "" {
+		return User{}, errors.New("upsert User requires a conflict key")
+	}
+	var columns, placeholders []string
+	var args []any
+	if create.ID != nil {
+		columns = append(columns, "\"id\"")
+		placeholders = append(placeholders, bind(&args, *create.ID))
+	}
+	columns = append(columns, "\"email\"")
+	placeholders = append(placeholders, bind(&args, create.Email))
+	updates := setUser(update, &args)
+	if len(updates) == 0 {
+		return User{}, errors.New("upsert User requires at least one update field")
+	}
+	sql := "INSERT INTO \"User\""
+	if len(columns) == 0 {
+		sql += " DEFAULT VALUES"
+	} else {
+		sql += " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
+	}
+	sql += " ON CONFLICT (" + conflict.column + ") DO UPDATE SET " + strings.Join(updates, ", ") + " RETURNING \"id\", \"email\""
 	return scanUser(q.db.QueryRow(ctx, sql, args...))
 }
 

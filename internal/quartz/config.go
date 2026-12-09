@@ -65,9 +65,66 @@ func readDatabaseKey() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	match := databaseURLExpression.FindSubmatch(config)
+	stripped, err := stripConfigComments(string(config))
+	if err != nil {
+		return "", fmt.Errorf("config.quartz: %w", err)
+	}
+	match := databaseURLExpression.FindStringSubmatch(stripped)
 	if match == nil {
 		return "", errors.New(`config.quartz: expected databaseUrl: env("DATABASE_URL")`)
 	}
-	return string(match[1]), nil
+	return match[1], nil
+}
+
+func stripConfigComments(src string) (string, error) {
+	var out strings.Builder
+	out.Grow(len(src))
+	inString := false
+	for i := 0; i < len(src); {
+		if inString {
+			ch := src[i]
+			out.WriteByte(ch)
+			i++
+			if ch == '\\' && i < len(src) {
+				out.WriteByte(src[i])
+				i++
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if src[i] == '"' {
+			inString = true
+			out.WriteByte('"')
+			i++
+			continue
+		}
+		if src[i] == '/' && i+1 < len(src) && src[i+1] == '/' {
+			i += 2
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if src[i] == '/' && i+1 < len(src) && src[i+1] == '*' {
+			i += 2
+			closed := false
+			for i+1 < len(src) {
+				if src[i] == '*' && src[i+1] == '/' {
+					i += 2
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", errors.New("unterminated block comment")
+			}
+			out.WriteByte(' ')
+			continue
+		}
+		out.WriteByte(src[i])
+		i++
+	}
+	return out.String(), nil
 }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>Quartz Panel</title>
   <link rel="icon" href="/logo.png" type="image/png">
   <link rel="stylesheet" href="/panel.css">
@@ -11,7 +11,7 @@
 </head>
 <body>
   <div class="app">
-    <aside class="sidebar" id="sidebar" aria-label="Database tables">
+    <aside class="sidebar" id="sidebar" aria-label="Database navigation">
       <div class="brand">
         <img src="/logo.png" width="40" height="40" alt="">
         <div><strong>Quartz</strong><span>Database panel</span></div>
@@ -20,6 +20,12 @@
         <div class="sidebar-heading"><h2>Tables &amp; views</h2><span id="table-count" class="count"></span></div>
         <label class="search sidebar-search"><i aria-hidden="true"></i><input id="table-search" type="search" placeholder="Find a table…" aria-label="Find a table"></label>
         <nav id="relations" class="relations" aria-label="Tables and views" aria-live="polite"></nav>
+        <div class="sidebar-footer-nav">
+          <button id="migrations-nav" class="table-link migrations-link" type="button" aria-current="false">
+            <span class="nav-glyph" aria-hidden="true">⏱</span>
+            <span>Migrations</span>
+          </button>
+        </div>
       </div>
       <div class="connection">
         <span class="connection-dot" id="connection-dot"></span>
@@ -31,7 +37,10 @@
       <header class="topbar">
         <button id="menu" class="button mobile-menu" type="button" aria-controls="sidebar" aria-expanded="false">Tables</button>
         <div class="breadcrumb" id="breadcrumb">Database</div>
-        <button id="refresh" class="button" type="button"><span class="refresh-icon" aria-hidden="true">↻</span> Refresh</button>
+        <div class="topbar-actions">
+          <button id="theme-toggle" class="button" type="button" aria-label="Toggle color theme" title="Toggle light or dark theme">Theme</button>
+          <button id="refresh" class="button" type="button"><span class="refresh-icon" aria-hidden="true">↻</span> Refresh</button>
+        </div>
       </header>
 
       <main class="workspace">
@@ -49,7 +58,13 @@
               <button id="records-tab" class="view-button" type="button" aria-pressed="true">Records</button>
               <button id="columns-tab" class="view-button" type="button" aria-pressed="false">Columns <span class="column-count" id="column-count"></span></button>
             </div>
-            <label id="record-search" class="search record-search"><i aria-hidden="true"></i><input id="row-search" type="search" placeholder="Search records…" aria-label="Search records"></label>
+            <div class="toolbar-right">
+              <label id="record-search" class="search record-search"><i aria-hidden="true"></i><input id="row-search" type="search" placeholder="Search records…" aria-label="Search records"></label>
+              <div id="export-controls" class="export-controls">
+                <button id="export-csv" class="button" type="button" title="Export current page as CSV">CSV</button>
+                <button id="export-json" class="button" type="button" title="Export current page as JSON">JSON</button>
+              </div>
+            </div>
           </div>
           <div id="data" class="data" aria-busy="false"></div>
           <footer id="paging" class="paging">
@@ -60,6 +75,9 @@
               <button class="button page-arrow" id="next" type="button" aria-label="Next page">›</button>
             </div>
           </footer>
+        </section>
+        <section id="migrations-panel" class="browser" aria-label="Migration history" hidden>
+          <div id="migrations-data" class="data" aria-busy="false"></div>
         </section>
         <section id="message" class="placeholder" aria-live="polite"></section>
       </main>

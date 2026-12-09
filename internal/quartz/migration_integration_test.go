@@ -2,7 +2,10 @@ package quartz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPostgresWorkflow(t *testing.T) {
@@ -28,6 +32,14 @@ func TestPostgresWorkflow(t *testing.T) {
 	}
 	if _, err := Init(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Migration directory should be readable with 0755 permissions (not 0700).
+	info, err := os.Stat(filepath.Join(migrationsDir, initialMigrationDirName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0055 == 0 {
+		t.Fatalf("expected migration directory to have group/other read+exec permissions, got %o", info.Mode().Perm())
 	}
 	if _, err := Init(ctx); err != nil {
 		t.Fatalf("retry init: %v", err)
@@ -110,6 +122,242 @@ func TestPostgresWorkflow(t *testing.T) {
 	}
 }
 
+func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
+	ctx, _, dbName := testDatabase(t)
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv("QUARTZ_MIGRATION_AUTHOR", "Quartz tests")
+	if err := Scaffold(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, schemaPath, `
+		enum Role {
+			Admin
+			Member
+		}
+
+		table Account {
+			UUID id: @id @default(uuid())
+			BigInt seq: @unique @default(autoinc())
+			String email: @unique
+			Role role: @index @default(Member)
+			Boolean active: @default(true)
+			Decimal balance: @default("0.00")
+			DateTime createdAt: @default(now())
+			Json? meta
+			Bytes? avatar
+
+			@@index(role, createdAt)
+		}
+
+		table Session {
+			Int id: @id @default(autoinc())
+			UUID accountId: @references(Account.id, onDelete: Cascade)
+			String token: @unique
+			DateTime createdAt: @default(now())
+		}
+
+		table Empty {}
+	`)
+	if _, err := Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Immediately after init, dry-run plan should report no additions (all defaults/enums/FKs/indexes match).
+	drySQL, err := PlanMigrationDryRun(ctx)
+	if err != nil || drySQL != "" {
+		t.Fatalf("expected empty dry-run after init, got sql=%q err=%v", drySQL, err)
+	}
+
+	// Evolve schema: add enum value, add non-nullable column with default, add nullable column, add composite unique & index.
+	writeTestFile(t, schemaPath, `
+		enum Role {
+			Admin
+			Member
+			Owner
+		}
+
+		table Account {
+			UUID id: @id @default(uuid())
+			BigInt seq: @unique @default(autoinc())
+			String email: @unique
+			Role role: @index @default(Member)
+			Boolean active: @default(true)
+			Int loginCount: @default(0)
+			String? bio
+			Decimal balance: @default("0.00")
+			DateTime createdAt: @default(now())
+			Json? meta
+			Bytes? avatar
+
+			@@index(role, createdAt)
+			@@unique(email, role)
+		}
+
+		table Session {
+			Int id: @id @default(autoinc())
+			UUID accountId: @references(Account.id, onDelete: Cascade)
+			String token: @unique
+			DateTime createdAt: @default(now())
+		}
+
+		table Empty {}
+	`)
+	drySQL, err = PlanMigrationDryRun(ctx)
+	if err != nil {
+		t.Fatalf("dry-run plan: %v", err)
+	}
+	for _, want := range []string{
+		`ALTER TYPE "Role" ADD VALUE IF NOT EXISTS 'Owner'`,
+		`ALTER TABLE "Account" ADD COLUMN "loginCount" integer DEFAULT 0 NOT NULL`,
+		`ALTER TABLE "Account" ADD COLUMN "bio" text`,
+		`ALTER TABLE "Account" ADD UNIQUE ("email", "role")`,
+	} {
+		if !strings.Contains(drySQL, want) {
+			t.Fatalf("dry-run missing %q:\n%s", want, drySQL)
+		}
+	}
+	plannedPath, err := PlanMigration(ctx, "evolve_accounts")
+	if err != nil || filepath.Base(filepath.Dir(plannedPath)) != "1_evolve_accounts" {
+		t.Fatalf("plan evolve_accounts: %q, %v", plannedPath, err)
+	}
+	if err := Migrate(ctx, false); err != nil {
+		t.Fatalf("apply evolve_accounts: %v", err)
+	}
+	if drySQL, err := PlanMigrationDryRun(ctx); err != nil || drySQL != "" {
+		t.Fatalf("expected empty dry-run after apply, got sql=%q err=%v", drySQL, err)
+	}
+
+	// Introspect the live database and verify the resulting schema parses cleanly.
+	intro, err := Introspect(ctx)
+	if err != nil {
+		t.Fatalf("introspect: %v", err)
+	}
+	if len(intro.Warnings) != 0 {
+		t.Fatalf("unexpected introspect warnings: %v", intro.Warnings)
+	}
+	if _, err := parseSchema(strings.NewReader(intro.Schema)); err != nil {
+		t.Fatalf("introspected schema failed to parse: %v\n%s", err, intro.Schema)
+	}
+	for _, want := range []string{"enum Role", "UUID id: @id @default(uuid())", "onDelete: Cascade", "@@unique(email, role)"} {
+		if !strings.Contains(intro.Schema, want) {
+			t.Fatalf("introspected schema missing %q:\n%s", want, intro.Schema)
+		}
+	}
+
+	// Generate client and run rich client integration test against Postgres 17.
+	if _, err := Generate(); err != nil {
+		t.Fatal(err)
+	}
+	runRichClientTest(t, repo)
+
+	// Verify Quartz Panel HTTP API against real Postgres 17 (including 0-column Empty table and localhost host header).
+	dbCfg, err := loadDatabaseConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg, err := pgxpool.ParseConfig(dbCfg.ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolCfg.ConnConfig = dbCfg
+	poolCfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	store := panelStore{database: dbName, pool: pool}
+	handler := store.handler("127.0.0.1:5556")
+
+	// Reject untrusted Host header.
+	req := httptest.NewRequest(http.MethodGet, "http://evil.example:5556/api/tables", nil)
+	req.Host = "evil.example:5556"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("evil host status = %d, want 403", rec.Code)
+	}
+
+	// Accept localhost:5556 Host header.
+	req = httptest.NewRequest(http.MethodGet, "http://localhost:5556/api/tables", nil)
+	req.Host = "localhost:5556"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("localhost /api/tables status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var tablesResp struct {
+		Database string          `json:"database"`
+		Tables   []panelRelation `json:"tables"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tablesResp); err != nil {
+		t.Fatal(err)
+	}
+	var sessionID, emptyID uint32
+	for _, rel := range tablesResp.Tables {
+		if rel.Name == "Session" {
+			sessionID = rel.ID
+		}
+		if rel.Name == "Empty" {
+			emptyID = rel.ID
+		}
+	}
+	if sessionID == 0 || emptyID == 0 {
+		t.Fatalf("missing Session or Empty in panel tables: %+v", tablesResp.Tables)
+	}
+
+	// Verify Session page includes FK metadata, indexes, and totalCount.
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:5556/api/tables/%d", sessionID), nil)
+	req.Host = "127.0.0.1:5556"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Session page status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var sessionPage panelPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &sessionPage); err != nil {
+		t.Fatal(err)
+	}
+	hasFK := false
+	for _, col := range sessionPage.Columns {
+		if col.Name == "accountId" && col.Reference == "Account.id" && col.ReferenceTableID != 0 {
+			hasFK = true
+		}
+	}
+	if !hasFK || len(sessionPage.Indexes) == 0 {
+		t.Fatalf("expected FK and indexes on Session page: %+v", sessionPage)
+	}
+
+	// Verify zero-column Empty table does not fail in Panel!
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:5556/api/tables/%d", emptyID), nil)
+	req.Host = "127.0.0.1:5556"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Empty table page status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify /api/migrations returns applied migrations.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5556/api/migrations", nil)
+	req.Host = "127.0.0.1:5556"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/migrations status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var migResp panelMigrationsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &migResp); err != nil {
+		t.Fatal(err)
+	}
+	if !migResp.Available || len(migResp.Migrations) != 2 {
+		t.Fatalf("unexpected panel migrations: %+v", migResp)
+	}
+}
+
 func TestPostgresLegacyBaseline(t *testing.T) {
 	ctx, admin, database := testDatabase(t)
 	t.Chdir(t.TempDir())
@@ -120,6 +368,10 @@ func TestPostgresLegacyBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := ensureInitialMigration(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Remove migration.quartz to verify ensureInitialMigration still succeeds when migration.sql exists.
+	if err := os.Remove(filepath.Join(migrationsDir, initialMigrationDirName, migrationMetadataFile)); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := Connect(ctx)
@@ -199,5 +451,166 @@ func runGeneratedClientTest(t *testing.T, repo string) {
 	}
 	if output, err := exec.CommandContext(t.Context(), "go", "test", "./quartzgen").CombinedOutput(); err != nil {
 		t.Fatalf("generated client test: %v\n%s", err, output)
+	}
+}
+
+func runRichClientTest(t *testing.T, repo string) {
+	t.Helper()
+	for _, file := range []string{"go.mod", "go.sum"} {
+		body, err := os.ReadFile(filepath.Join(repo, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, file, string(body))
+	}
+	testSource := `package quartzgen
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestRichGeneratedClient(t *testing.T) {
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	client := New(db)
+
+	if !RoleAdmin.Valid() || !RoleOwner.Valid() || Role("Nope").Valid() {
+		t.Fatal("enum Valid() check failed")
+	}
+
+	meta := json.RawMessage(` + "`" + `{"plan":"pro"}` + "`" + `)
+	avatar := []byte{0x89, 0x50, 0x4E, 0x47}
+	acc, err := client.Account.CreateOne(ctx, AccountCreate{
+		Email:  "alice@example.test",
+		Meta:   &meta,
+		Avatar: &avatar,
+	})
+	if err != nil {
+		t.Fatalf("CreateOne: %v", err)
+	}
+	if acc.ID == "" || acc.Role != RoleMember || !acc.Active || (acc.Balance != "0" && acc.Balance != "0.00") || acc.LoginCount != 0 {
+		t.Fatalf("unexpected defaults: %+v", acc)
+	}
+	exactPrice := "19.95"
+	priced, err := client.Account.UpdateOne(ctx, AccountByID(acc.ID), AccountUpdate{Balance: &exactPrice})
+	if err != nil || priced.Balance != "19.95" {
+		t.Fatalf("exact decimal round-trip: %+v, %v", priced, err)
+	}
+	if acc.Meta == nil || string(*acc.Meta) != ` + "`" + `{"plan": "pro"}` + "`" + ` && string(*acc.Meta) != ` + "`" + `{"plan":"pro"}` + "`" + ` {
+		t.Fatalf("unexpected jsonb: %v", acc.Meta)
+	}
+	if acc.Avatar == nil || !bytes.Equal(*acc.Avatar, avatar) {
+		t.Fatalf("unexpected bytea: %v", acc.Avatar)
+	}
+
+	// CreateMany + Count + OrderBy + FindFirst.
+	ownerRole := RoleOwner
+	created, err := client.Account.CreateMany(ctx, []AccountCreate{
+		{Email: "bob@example.test", Role: &ownerRole},
+		{Email: "carol@example.test"},
+	})
+	if err != nil || len(created) != 2 {
+		t.Fatalf("CreateMany: %v, %v", created, err)
+	}
+	total, err := client.Account.Count(ctx, AccountFilter{})
+	if err != nil || total != 3 {
+		t.Fatalf("Count = %d, %v", total, err)
+	}
+	descList, err := client.Account.FindMany(ctx, AccountFindMany{
+		OrderBy: []AccountOrderBy{{Field: AccountFieldEmail, Direction: Desc}},
+	})
+	if err != nil || len(descList) != 3 || descList[0].Email != "carol@example.test" || descList[2].Email != "alice@example.test" {
+		t.Fatalf("FindMany OrderBy Desc: %+v, %v", descList, err)
+	}
+	first, err := client.Account.FindFirst(ctx, AccountFindMany{
+		Where: AccountFilter{Role: &ownerRole},
+	})
+	if err != nil || first.Email != "bob@example.test" {
+		t.Fatalf("FindFirst: %+v, %v", first, err)
+	}
+
+	// Exists.
+	exists, err := client.Account.Exists(ctx, AccountByEmail("alice@example.test"))
+	if err != nil || !exists {
+		t.Fatalf("Exists true: %v, %v", exists, err)
+	}
+	exists, err = client.Account.Exists(ctx, AccountByEmail("missing@example.test"))
+	if err != nil || exists {
+		t.Fatalf("Exists false: %v, %v", exists, err)
+	}
+
+	// UpsertOne (conflict update path and insert path).
+	newLogins := int32(5)
+	upserted, err := client.Account.UpsertOne(ctx, AccountKeyEmail,
+		AccountCreate{Email: "alice@example.test"},
+		AccountUpdate{LoginCount: &newLogins},
+	)
+	if err != nil || upserted.ID != acc.ID || upserted.LoginCount != 5 {
+		t.Fatalf("UpsertOne update: %+v, %v", upserted, err)
+	}
+	upsertedNew, err := client.Account.UpsertOne(ctx, AccountKeyEmail,
+		AccountCreate{Email: "dave@example.test"},
+		AccountUpdate{LoginCount: &newLogins},
+	)
+	if err != nil || upsertedNew.Email != "dave@example.test" || upsertedNew.LoginCount != 0 {
+		t.Fatalf("UpsertOne insert: %+v, %v", upsertedNew, err)
+	}
+
+	// UpdateMany.
+	inactive := false
+	memberRole := RoleMember
+	updatedCount, err := client.Account.UpdateMany(ctx, AccountFilter{Role: &memberRole}, AccountUpdate{Active: &inactive})
+	if err != nil || updatedCount != 3 {
+		t.Fatalf("UpdateMany = %d, %v", updatedCount, err)
+	}
+
+	// ON DELETE CASCADE test via Session.
+	sess, err := client.Session.CreateOne(ctx, SessionCreate{AccountId: acc.ID, Token: "tok-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Account.DeleteOne(ctx, AccountByID(acc.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Session.FindOne(ctx, SessionByID(sess.ID)); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected CASCADE delete of Session, got %v", err)
+	}
+
+	// WithTx rollback test.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txClient := client.WithTx(tx)
+	if _, err := txClient.Account.CreateOne(ctx, AccountCreate{Email: "rollback@example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := client.Account.Exists(ctx, AccountByEmail("rollback@example.test")); err != nil || exists {
+		t.Fatalf("rolled-back row should not exist: %v, %v", exists, err)
+	}
+
+	// DeleteMany.
+	deleted, err := client.Account.DeleteMany(ctx, AccountFilter{Role: &ownerRole})
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteMany = %d, %v", deleted, err)
+	}
+}
+`
+	writeTestFile(t, filepath.Join("quartzgen", "client_test.go"), testSource)
+	if output, err := exec.CommandContext(t.Context(), "go", "test", "-v", "./quartzgen").CombinedOutput(); err != nil {
+		t.Fatalf("rich generated client test: %v\n%s", err, output)
 	}
 }

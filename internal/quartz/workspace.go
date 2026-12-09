@@ -47,10 +47,10 @@ func Validate() error {
 	if _, err := readDatabaseKey(); err != nil {
 		return err
 	}
-	tables, err := readSchema()
+	doc, err := readSchema()
 	if err != nil {
 		return err
 	}
-	_, err = makeClientSchema(tables)
+	_, err = makeClientSchema(doc)
 	return err
 }
