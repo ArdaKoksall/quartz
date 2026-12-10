@@ -8,13 +8,26 @@ import (
 {{- end}}
 {{- if .Models}}
 	"errors"
-	"strconv"
+	"fmt"
 {{- end}}
-{{- if .HasFields}}
+{{- if .HasFloatChecks}}
+	"math"
+{{- end}}
+{{- if .HasDecimalChecks}}
+	"math/big"
+{{- end}}
+{{- if .HasPatternChecks}}
+	"regexp"
+{{- end}}
+{{- if .Models}}
+	"strconv"
 	"strings"
 {{- end}}
 {{- if .HasTime}}
 	"time"
+{{- end}}
+{{- if .HasStringLen}}
+	"unicode/utf8"
 {{- end}}
 
 	"github.com/jackc/pgx/v5"
@@ -46,10 +59,178 @@ func (c *Client) WithTx(db DB) *Client {
 }
 
 {{if .Models}}
+// ErrorCode classifies Quartz validation and database errors.
+type ErrorCode string
+
+const (
+	CodeValidation      ErrorCode = "VALIDATION_ERROR"
+	CodeNotFound        ErrorCode = "NOT_FOUND"
+	CodeUniqueViolation ErrorCode = "UNIQUE_VIOLATION"
+	CodeForeignKey      ErrorCode = "FOREIGN_KEY_VIOLATION"
+	CodeCheckViolation  ErrorCode = "CHECK_VIOLATION"
+	CodeNotNull         ErrorCode = "NOT_NULL_VIOLATION"
+	CodeInvalidInput    ErrorCode = "INVALID_INPUT"
+	CodeDatabase        ErrorCode = "DATABASE_ERROR"
+)
+
+// Error is a structured error returned by Quartz validation and database operations.
+type Error struct {
+	Code       ErrorCode
+	Table      string
+	Field      string
+	Constraint string
+	Rule       string
+	Message    string
+	Err        error
+}
+
+func (e *Error) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("quartz %s: %s", e.Code, e.Message)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("quartz %s: %v", e.Code, e.Err)
+	}
+	return fmt.Sprintf("quartz %s", e.Code)
+}
+
+func (e *Error) Unwrap() error {
+	return e.Err
+}
+
+// AsError extracts a Quartz *Error from err if present.
+func AsError(err error) (*Error, bool) {
+	var target *Error
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
+
+// IsCode reports whether err is or wraps a Quartz *Error with the given code.
+func IsCode(err error, code ErrorCode) bool {
+	if qerr, ok := AsError(err); ok {
+		return qerr.Code == code
+	}
+	return false
+}
+
+func wrapError(table string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing *Error
+	if errors.As(err, &existing) {
+		return err
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &Error{
+			Code:    CodeNotFound,
+			Table:   table,
+			Message: fmt.Sprintf("%s record not found", table),
+			Err:     err,
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		tbl := pgErr.TableName
+		if tbl == "" {
+			tbl = table
+		}
+		code := CodeDatabase
+		switch pgErr.Code {
+		case "23505":
+			code = CodeUniqueViolation
+		case "23503":
+			code = CodeForeignKey
+		case "23514":
+			code = CodeCheckViolation
+		case "23502":
+			code = CodeNotNull
+		default:
+			if strings.HasPrefix(pgErr.Code, "22") {
+				code = CodeInvalidInput
+			}
+		}
+		msg := pgErr.Message
+		if pgErr.Detail != "" {
+			msg += " (" + pgErr.Detail + ")"
+		}
+		return &Error{
+			Code:       code,
+			Table:      tbl,
+			Field:      pgErr.ColumnName,
+			Constraint: pgErr.ConstraintName,
+			Message:    msg,
+			Err:        err,
+		}
+	}
+	return err
+}
+
 func bind(args *[]any, value any) string {
 	*args = append(*args, value)
 	return "$" + strconv.Itoa(len(*args))
 }
+{{end}}
+
+{{if .HasDecimalChecks}}
+func compareDecimal(a, b string) (int, error) {
+	sa := strings.TrimSpace(a)
+	if sa == "" || strings.ContainsRune(sa, '/') {
+		return 0, fmt.Errorf("invalid decimal %q", a)
+	}
+	ra, ok := new(big.Rat).SetString(sa)
+	if !ok {
+		return 0, fmt.Errorf("invalid decimal %q", a)
+	}
+	sb := strings.TrimSpace(b)
+	if sb == "" || strings.ContainsRune(sb, '/') {
+		return 0, fmt.Errorf("invalid decimal %q", b)
+	}
+	rb, ok := new(big.Rat).SetString(sb)
+	if !ok {
+		return 0, fmt.Errorf("invalid decimal %q", b)
+	}
+	return ra.Cmp(rb), nil
+}
+{{end}}
+
+{{if .HasTableChecks}}
+type triBool int8
+
+const (
+	triFalse triBool = -1
+	triNull  triBool = 0
+	triTrue  triBool = 1
+)
+
+func triAnd(a, b triBool) triBool {
+	if a == triFalse || b == triFalse {
+		return triFalse
+	}
+	if a == triNull || b == triNull {
+		return triNull
+	}
+	return triTrue
+}
+
+func triOr(a, b triBool) triBool {
+	if a == triTrue || b == triTrue {
+		return triTrue
+	}
+	if a == triNull || b == triNull {
+		return triNull
+	}
+	return triFalse
+}
+{{end}}
+
+{{if .Patterns}}
+var (
+	{{range .Patterns}}{{.VarName}} = regexp.MustCompile({{quote .Pattern}})
+	{{end}}
+)
 {{end}}
 
 {{if .HasNullable}}
@@ -80,15 +261,15 @@ func sortDirectionSQL(dir SortOrder) (string, error) {
 	case Desc:
 		return "DESC", nil
 	default:
-		return "", errors.New("invalid sort order; expected Asc or Desc")
+		return "", &Error{Code: CodeInvalidInput, Message: "invalid sort order; expected Asc or Desc"}
 	}
 }
 {{end}}
 
 {{if .Models}}
-func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
+func listRows[T any](ctx context.Context, db DB, table, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
 	if limit < 0 || limit > 1000 || offset < 0 {
-		return nil, errors.New("list requires a limit between 0 and 1000 and a nonnegative offset")
+		return nil, &Error{Code: CodeInvalidInput, Table: table, Message: "list requires a limit between 0 and 1000 and a nonnegative offset"}
 	}
 	if limit == 0 {
 		limit = 50
@@ -96,9 +277,13 @@ func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, 
 	sql += " LIMIT " + bind(&args, limit) + " OFFSET " + bind(&args, offset)
 	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapError(table, err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	if err != nil {
+		return nil, wrapError(table, err)
+	}
+	return items, nil
 }
 {{end}}
 
@@ -135,7 +320,14 @@ type {{.Name}}Create struct {
 	{{end}}
 }
 
+func (d {{.Name}}Create) Validate() error {
+	{{.CreateCheck}}return nil
+}
+
 func (q {{.Name}}Queries) CreateOne(ctx context.Context, data {{.Name}}Create) ({{.Name}}, error) {
+	if err := data.Validate(); err != nil {
+		return {{.Name}}{}, err
+	}
 	sql := {{quote (printf "INSERT INTO %s" .SQLName)}}
 	{{- if .Fields}}
 	var columns, placeholders []string
@@ -192,7 +384,7 @@ func (f {{.Name}}Field) sqlColumn() (string, error) {
 	{{range .Fields}}case {{$model.Name}}Field{{.Name}}:
 		return {{quote .SQLName}}, nil
 	{{end}}default:
-		return "", errors.New("unknown {{.Name}} field")
+		return "", &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "unknown {{.Name}} field"}
 	}
 }
 
@@ -258,12 +450,12 @@ func (q {{.Name}}Queries) FindMany(ctx context.Context, options {{.Name}}FindMan
 	}
 	sql += orderSQL
 	{{- end}}
-	return listRows(ctx, q.db, sql, args, options.Limit, options.Offset, scan{{.Name}})
+	return listRows(ctx, q.db, {{quote .TableName}}, sql, args, options.Limit, options.Offset, scan{{.Name}})
 }
 
 func (q {{.Name}}Queries) FindFirst(ctx context.Context, options {{.Name}}FindMany) ({{.Name}}, error) {
 	if options.Offset < 0 {
-		return {{.Name}}{}, errors.New("find requires a nonnegative offset")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "find requires a nonnegative offset"}
 	}
 	sql := {{quote (printf "SELECT %s FROM %s" .Returning .SQLName)}}
 	var args []any
@@ -287,13 +479,17 @@ func (q {{.Name}}Queries) Count(ctx context.Context, where {{.Name}}Filter) (int
 	{{- end}}
 	var count int64
 	err := q.db.QueryRow(ctx, sql, args...).Scan(&count)
-	return count, err
+	return count, wrapError({{quote .TableName}}, err)
 }
 
 {{if .Fields}}
 type {{.Name}}Update struct {
 	{{range .Fields}}{{.Name}} {{if .Nullable}}Change[*{{.Type}}]{{else}}*{{.Type}}{{end}}
 	{{end}}
+}
+
+func (d {{.Name}}Update) Validate() error {
+	{{.UpdateCheck}}return nil
 }
 
 func set{{.Name}}(data {{.Name}}Update, args *[]any) []string {
@@ -313,15 +509,18 @@ func set{{.Name}}(data {{.Name}}Update, args *[]any) []string {
 }
 
 func (q {{.Name}}Queries) UpdateMany(ctx context.Context, where {{.Name}}Filter, data {{.Name}}Update) (int64, error) {
+	if err := data.Validate(); err != nil {
+		return 0, err
+	}
 	var args []any
 	fields := set{{.Name}}(data, &args)
 	if len(fields) == 0 {
-		return 0, errors.New("update {{.Name}} requires at least one field")
+		return 0, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "update {{.Name}} requires at least one field"}
 	}
 	sql := {{quote (printf "UPDATE %s SET " .SQLName)}} + strings.Join(fields, ", ") + where{{.Name}}(where, &args)
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, wrapError({{quote .TableName}}, err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -335,7 +534,7 @@ func (q {{.Name}}Queries) DeleteMany(ctx context.Context, where {{.Name}}Filter)
 	{{- end}}
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, wrapError({{quote .TableName}}, err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -362,7 +561,7 @@ func {{$model.Name}}By{{.Name}}(value {{.Type}}) {{$model.Name}}WhereUnique {
 
 func (q {{.Name}}Queries) FindOne(ctx context.Context, where {{.Name}}WhereUnique) ({{.Name}}, error) {
 	if where.column == "" {
-		return {{.Name}}{}, errors.New("find {{.Name}} requires a unique selector")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "find {{.Name}} requires a unique selector"}
 	}
 	sql := {{quote (printf "SELECT %s FROM %s WHERE " .Returning .SQLName)}} + where.column + " = $1"
 	return scan{{.Name}}(q.db.QueryRow(ctx, sql, where.value))
@@ -370,22 +569,25 @@ func (q {{.Name}}Queries) FindOne(ctx context.Context, where {{.Name}}WhereUniqu
 
 func (q {{.Name}}Queries) Exists(ctx context.Context, where {{.Name}}WhereUnique) (bool, error) {
 	if where.column == "" {
-		return false, errors.New("exists {{.Name}} requires a unique selector")
+		return false, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "exists {{.Name}} requires a unique selector"}
 	}
 	sql := {{quote (printf "SELECT EXISTS(SELECT 1 FROM %s WHERE " .SQLName)}} + where.column + " = $1)"
 	var exists bool
 	err := q.db.QueryRow(ctx, sql, where.value).Scan(&exists)
-	return exists, err
+	return exists, wrapError({{quote .TableName}}, err)
 }
 
 func (q {{.Name}}Queries) UpdateOne(ctx context.Context, where {{.Name}}WhereUnique, data {{.Name}}Update) ({{.Name}}, error) {
 	if where.column == "" {
-		return {{.Name}}{}, errors.New("update {{.Name}} requires a unique selector")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "update {{.Name}} requires a unique selector"}
+	}
+	if err := data.Validate(); err != nil {
+		return {{.Name}}{}, err
 	}
 	args := []any{where.value}
 	fields := set{{.Name}}(data, &args)
 	if len(fields) == 0 {
-		return {{.Name}}{}, errors.New("update {{.Name}} requires at least one field")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "update {{.Name}} requires at least one field"}
 	}
 	sql := {{quote (printf "UPDATE %s SET " .SQLName)}} + strings.Join(fields, ", ") + " WHERE " + where.column + {{quote (printf " = $1 RETURNING %s" .Returning)}}
 	return scan{{.Name}}(q.db.QueryRow(ctx, sql, args...))
@@ -393,7 +595,13 @@ func (q {{.Name}}Queries) UpdateOne(ctx context.Context, where {{.Name}}WhereUni
 
 func (q {{.Name}}Queries) UpsertOne(ctx context.Context, conflict {{.Name}}Key, create {{.Name}}Create, update {{.Name}}Update) ({{.Name}}, error) {
 	if conflict.column == "" {
-		return {{.Name}}{}, errors.New("upsert {{.Name}} requires a conflict key")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "upsert {{.Name}} requires a conflict key"}
+	}
+	if err := create.Validate(); err != nil {
+		return {{.Name}}{}, err
+	}
+	if err := update.Validate(); err != nil {
+		return {{.Name}}{}, err
 	}
 	var columns, placeholders []string
 	var args []any
@@ -410,7 +618,7 @@ func (q {{.Name}}Queries) UpsertOne(ctx context.Context, conflict {{.Name}}Key, 
 	{{- end}}
 	updates := set{{.Name}}(update, &args)
 	if len(updates) == 0 {
-		return {{.Name}}{}, errors.New("upsert {{.Name}} requires at least one update field")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "upsert {{.Name}} requires at least one update field"}
 	}
 	sql := {{quote (printf "INSERT INTO %s" .SQLName)}}
 	if len(columns) == 0 {
@@ -424,7 +632,7 @@ func (q {{.Name}}Queries) UpsertOne(ctx context.Context, conflict {{.Name}}Key, 
 
 func (q {{.Name}}Queries) DeleteOne(ctx context.Context, where {{.Name}}WhereUnique) ({{.Name}}, error) {
 	if where.column == "" {
-		return {{.Name}}{}, errors.New("delete {{.Name}} requires a unique selector")
+		return {{.Name}}{}, &Error{Code: CodeInvalidInput, Table: {{quote .TableName}}, Message: "delete {{.Name}} requires a unique selector"}
 	}
 	sql := {{quote (printf "DELETE FROM %s WHERE " .SQLName)}} + where.column + {{quote (printf " = $1 RETURNING %s" .Returning)}}
 	return scan{{.Name}}(q.db.QueryRow(ctx, sql, where.value))
@@ -439,6 +647,6 @@ func scan{{.Name}}(row pgx.Row) ({{.Name}}, error) {
 	var inserted int
 	err := row.Scan(&inserted)
 	{{- end}}
-	return result, err
+	return result, wrapError({{quote .TableName}}, err)
 }
 {{end}}

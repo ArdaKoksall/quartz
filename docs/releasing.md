@@ -1,4 +1,4 @@
-# Quartz 0.2.0 release
+# Quartz 0.3.0 release
 
 This release covers the PostgreSQL workflow from schema formatting, introspection, and migration review to generated Go queries and local data browsing. The [changelog](../CHANGELOG.md) lists the features in scope.
 
@@ -9,8 +9,8 @@ This release covers the PostgreSQL workflow from schema formatting, introspectio
 
    ```sh
    npm --prefix editors/vscode ci
-   bash scripts/package-release.sh v0.2.0
-   (cd dist && sha256sum -c quartz-v0.2.0-sha256.txt)
+   bash scripts/package-release.sh v0.3.0
+   (cd dist && sha256sum -c quartz-v0.3.0-sha256.txt)
    ```
 
    The build produces Linux, macOS, and Windows archives for amd64 and arm64 plus one VSIX. The tag must match the extension manifest version.
@@ -18,12 +18,12 @@ This release covers the PostgreSQL workflow from schema formatting, introspectio
 4. To include a GoLand package, build it with the installed GoLand SDK. Upload this asset to the release draft separately.
 
    ```sh
-   python3 editors/goland/build.py /path/to/GoLand dist/quartz-goland-v0.2.0.zip
+   python3 editors/goland/build.py /path/to/GoLand dist/quartz-goland-v0.3.0.zip
    ```
 
 ## Publish
 
-1. Merge the reviewed release commit into `master`. Tag that commit as `v0.2.0` and push the tag. The GitHub workflow retests the tagged source and creates a draft release with the CLI archives, VSIX, and checksums.
+1. Merge the reviewed release commit into `master`. Tag that commit as `v0.3.0` and push the tag. The GitHub workflow retests the tagged source and creates a draft release with the CLI archives, VSIX, and checksums.
 2. Inspect the draft and use the [changelog](../CHANGELOG.md) to review its notes. Confirm the attached archives and editor versions, then publish the release.
 3. The VSIX can be distributed through GitHub Releases. For Marketplace distribution, confirm publisher ownership, set the manifest publisher to that account, and use the [VS Code publishing workflow](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
 

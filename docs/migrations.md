@@ -11,9 +11,10 @@ Use one Quartz workspace per database. Quartz plans against the connection's cur
 `quartz migrate plan <name>` compares declared enums, tables, columns, defaults, foreign keys, and indexes with the development database after all checked-in migrations are applied. It writes the next numbered directory when it finds supported additions:
 
 - New enums and new values added to existing enums
-- New tables (including defaults, foreign keys with referential actions, and indexes)
+- New tables (including defaults, foreign keys with referential actions, `CHECK` constraints, and indexes)
 - New nullable columns or new non-nullable columns with a `@default(...)`
 - New foreign keys, `@index`, `@@index(...)`, and `@@unique(...)` constraints
+- Added, updated, or removed Quartz-managed `CHECK` constraints (`@minLen`, `@maxLen`, `@pattern`, `@min`, `@max`, `@positive`, `@negative`, `@nonNegative`, and `@@check(...)`)
 
 Run `quartz migrate plan --dry-run` to preview the planned SQL on stdout without creating a migration directory. Open any drafted `migration.sql` before applying it.
 

@@ -425,6 +425,23 @@ function schemaView(page) {
     }
     wrapper.append(idxHeading, idxTable);
   }
+
+  if (page.checks && page.checks.length) {
+    const chkHeading = node("h3", "section-subhead", `Check constraints (${page.checks.length})`);
+    const chkTable = node("table", "data-table");
+    chkTable.setAttribute("aria-label", `${state.table.name} check constraints`);
+    const ch = chkTable.createTHead().insertRow();
+    for (const label of ["Name", "Definition"]) ch.append(headerCell(label));
+    const cb = chkTable.createTBody();
+    for (const chk of page.checks) {
+      const r = cb.insertRow();
+      r.append(
+        node("td", "schema-value", chk.name),
+        node("td", "schema-value schema-muted", chk.definition),
+      );
+    }
+    wrapper.append(chkHeading, chkTable);
+  }
   return wrapper;
 }
 

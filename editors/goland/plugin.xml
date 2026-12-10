@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>dev.quartz.file-icons</id>
   <name>Quartz</name>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <vendor url="https://github.com/ArdaKoksall/quartz">Quartz</vendor>
   <description><![CDATA[
     <p>Language support for <a href="https://github.com/ArdaKoksall/quartz">Quartz</a>, the schema and data toolkit for Go and PostgreSQL.</p>
@@ -12,6 +12,10 @@
     </ul>
   ]]></description>
   <change-notes><![CDATA[
+    <p><b>0.3.0</b></p>
+    <ul>
+      <li>Added syntax highlighting for numbers, booleans, <code>null</code>, referential actions, and comparison/logical operators used in field constraints (<code>@minLen</code>, <code>@maxLen</code>, <code>@pattern</code>, <code>@min</code>, <code>@max</code>, <code>@positive</code>, <code>@negative</code>, <code>@nonNegative</code>) and table-level <code>@@check(...)</code> expressions.</li>
+    </ul>
     <p><b>0.2.0</b></p>
     <ul>
       <li>Added syntax highlighting for <code>enum</code>, <code>BigInt</code>, <code>Decimal</code>, <code>UUID</code>, <code>Bytes</code>, <code>Json</code>, <code>now()</code>, <code>uuid()</code>, <code>onDelete</code>, <code>onUpdate</code>, and table-level <code>@@index</code> / <code>@@unique</code> directives.</li>

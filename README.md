@@ -7,14 +7,14 @@ Quartz is a schema and data toolkit for Go and PostgreSQL. Describe tables in a 
 Download a CLI archive from [GitHub Releases](https://github.com/ArdaKoksall/quartz/releases), extract it, and put the `quartz` executable on your `PATH`. With Go 1.27 or later, you can install the tagged version directly.
 
 ```sh
-go install github.com/ArdaKoksall/quartz@v0.2.0
+go install github.com/ArdaKoksall/quartz@v0.3.0
 quartz --version
 ```
 
 Or pin Quartz per repository with `go tool`:
 
 ```sh
-go get -tool github.com/ArdaKoksall/quartz@v0.2.0
+go get -tool github.com/ArdaKoksall/quartz@v0.3.0
 go tool quartz --version
 ```
 
@@ -51,8 +51,8 @@ quartz generate
 ```quartz
 table User {
   Int id: @id @default(autoinc())
-  String email: @unique
-  String? nickname
+  String email: @unique @minLen(5) @maxLen(254)
+  String? nickname: @maxLen(64)
 }
 
 table Post {
@@ -63,7 +63,7 @@ table Post {
 }
 ```
 
-The [schema reference](docs/schema.md) covers scalar types, nulls, keys, and foreign keys.
+The [schema reference](docs/schema.md) covers scalar types, nulls, keys, foreign keys, field constraints, and `@@check(...)` expressions.
 
 ## Evolve the database
 
@@ -79,7 +79,7 @@ quartz migrate apply
 quartz generate
 ```
 
-- Planning supports new enums, enum value additions, new tables, nullable columns, non-nullable columns with `@default(...)`, foreign keys (including `onDelete`/`onUpdate` actions), and indexes (`@index`, `@@index`, `@@unique`). Renames, drops, type changes, and data backfills can be scaffolded with `quartz migrate new <name>` and authored in SQL.
+- Planning supports new enums, enum value additions, new tables, nullable columns, non-nullable columns with `@default(...)`, foreign keys (including `onDelete`/`onUpdate` actions), indexes (`@index`, `@@index`, `@@unique`), and adding, updating, or removing `CHECK` constraints (`@minLen`, `@maxLen`, `@pattern`, `@min`, `@max`, `@positive`, `@negative`, `@nonNegative`, `@@check`). Renames, drops, type changes, and data backfills can be scaffolded with `quartz migrate new <name>` and authored in SQL.
 - To adopt an existing database, run `quartz introspect` (or `quartz introspect --write`).
 - Commit the schema, the migration directories, and any generated client tracked by your project. Run `quartz migrate apply` with the same migration files in other environments. See the [migration guide](docs/migrations.md) for directory conventions, deployment, and upgrades from earlier checkouts.
 
@@ -96,9 +96,9 @@ users, err := client.User.FindMany(ctx, quartzgen.UserFindMany{
 })
 ```
 
-All tables get `CreateOne`, `CreateMany`, `FindMany`, `FindFirst`, `Count`, and `DeleteMany` (plus `UpdateMany` for tables with columns). Tables with an `@id` or `@unique` field also get `FindOne`, `Exists`, `UpdateOne`, `UpsertOne`, and `DeleteOne`. `FindMany` combines equality filters with AND, supports typed `OrderBy`, and accepts a limit and offset (default 50, maximum 1000). Unique lookups and `FindFirst` return pgx's `ErrNoRows` when the record is absent. Pass a transaction to `quartzgen.New(tx)` or `client.WithTx(tx)` for multi-step atomic operations.
+All tables get `CreateOne`, `CreateMany`, `FindMany`, `FindFirst`, `Count`, and `DeleteMany` (plus `UpdateMany` for tables with columns), along with `<Model>Create.Validate()` and `<Model>Update.Validate()`. Tables with an `@id` or `@unique` field also get `FindOne`, `Exists`, `UpdateOne`, `UpsertOne`, and `DeleteOne`. `FindMany` combines equality filters with AND, supports typed `OrderBy`, and accepts a limit and offset (default 50, maximum 1000). Validation and database failures return structured `*quartzgen.Error` values with inspectable error codes (while still unwrapping `pgx.ErrNoRows` and `*pgconn.PgError`) — see [Client errors and validation](docs/errors.md). Pass a transaction to `quartzgen.New(tx)` or `client.WithTx(tx)` for multi-step atomic operations.
 
-Run `quartz panel` (or `quartz panel --port 8080`) to browse tables, views, columns, indexes, foreign keys, and migration history in the local read-only panel with CSV/JSON export and light/dark themes.
+Run `quartz panel` (or `quartz panel --port 8080`) to browse tables, views, columns, indexes, check constraints, foreign keys, and migration history in the local read-only panel with CSV/JSON export and light/dark themes.
 
 ## Editors and development
 

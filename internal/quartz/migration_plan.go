@@ -31,10 +31,16 @@ type databaseIndex struct {
 	unique  bool
 }
 
+type databaseCheck struct {
+	name       string
+	definition string
+}
+
 type databaseState struct {
 	enums   map[string][]string
 	tables  map[string]map[string]databaseField
 	indexes map[string][]databaseIndex
+	checks  map[string][]databaseCheck
 }
 
 // PlanMigration writes SQL for additive changes against the initialized database.
@@ -166,11 +172,25 @@ WHERE n.nspname = pg_catalog.current_schema()
   AND i.indexprs IS NULL
 `
 
+const databaseChecksSQL = `
+SELECT c.relname::text,
+       con.conname::text,
+       pg_catalog.pg_get_constraintdef(con.oid)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_constraint con ON con.conrelid = c.oid
+WHERE n.nspname = pg_catalog.current_schema()
+  AND c.relname::text = ANY($1)
+  AND con.contype = 'c'
+ORDER BY c.relname, con.conname
+`
+
 func readDatabaseState(ctx context.Context, tx pgx.Tx, doc schemaDoc) (databaseState, error) {
 	state := databaseState{
 		enums:   make(map[string][]string),
 		tables:  make(map[string]map[string]databaseField),
 		indexes: make(map[string][]databaseIndex),
+		checks:  make(map[string][]databaseCheck),
 	}
 
 	if len(doc.enums) > 0 {
@@ -255,11 +275,30 @@ func readDatabaseState(ctx context.Context, tx pgx.Tx, doc schemaDoc) (databaseS
 	}
 	idxRows.Close()
 
+	chkRows, err := tx.Query(ctx, databaseChecksSQL, tableNames)
+	if err != nil {
+		return state, err
+	}
+	for chkRows.Next() {
+		var tableName string
+		var chk databaseCheck
+		if err := chkRows.Scan(&tableName, &chk.name, &chk.definition); err != nil {
+			chkRows.Close()
+			return state, err
+		}
+		state.checks[tableName] = append(state.checks[tableName], chk)
+	}
+	if err := chkRows.Err(); err != nil {
+		chkRows.Close()
+		return state, err
+	}
+	chkRows.Close()
+
 	return state, nil
 }
 
 func planAdditions(doc schemaDoc, state databaseState) (string, error) {
-	var statements, references, indexStatements []string
+	var statements, references, dropChecks, addChecks, indexStatements []string
 
 	// Plan enum additions.
 	for _, e := range doc.enums {
@@ -311,6 +350,13 @@ func planAdditions(doc schemaDoc, state databaseState) (string, error) {
 			return "", fmt.Errorf("%s contains columns missing from the Quartz schema: write a SQL migration for removals and renames", t.name)
 		}
 
+		// Plan CHECK constraint additions, updates, and removals for existing tables.
+		if tableExists {
+			drops, adds := planTableCheckChanges(t, state.checks[t.name])
+			dropChecks = append(dropChecks, drops...)
+			addChecks = append(addChecks, adds...)
+		}
+
 		// Plan indexes and composite unique constraints.
 		existingIdxs := state.indexes[t.name]
 		for _, idx := range t.allIndexes() {
@@ -337,11 +383,60 @@ func planAdditions(doc schemaDoc, state databaseState) (string, error) {
 	}
 
 	statements = append(statements, references...)
+	statements = append(statements, dropChecks...)
+	statements = append(statements, addChecks...)
 	statements = append(statements, indexStatements...)
 	if len(statements) == 0 {
 		return "", nil
 	}
 	return strings.Join(statements, ";\n") + ";\n", nil
+}
+
+func planTableCheckChanges(t table, existing []databaseCheck) (drops, adds []string) {
+	desired := t.allChecks()
+	existingByName := make(map[string]databaseCheck, len(existing))
+	for _, chk := range existing {
+		existingByName[chk.name] = chk
+	}
+	handledExisting := make(map[string]bool, len(existing))
+
+	for _, want := range desired {
+		wantNorm := normalizeCheckSQL(want.exprSQL)
+		if cur, ok := existingByName[want.name]; ok {
+			handledExisting[cur.name] = true
+			if normalizeCheckSQL(cur.definition) != wantNorm {
+				drops = append(drops, dropCheckSQL(t.name, cur.name))
+				adds = append(adds, want.addSQL(t.name))
+			}
+			continue
+		}
+		// If an unmatched existing constraint already enforces the exact same rule (e.g. after introspect), keep it.
+		matchedByExpr := false
+		for _, cur := range existing {
+			if handledExisting[cur.name] {
+				continue
+			}
+			if normalizeCheckSQL(cur.definition) == wantNorm {
+				handledExisting[cur.name] = true
+				matchedByExpr = true
+				break
+			}
+		}
+		if !matchedByExpr {
+			adds = append(adds, want.addSQL(t.name))
+		}
+	}
+
+	// Automatically drop Quartz-managed CHECK constraints removed from the schema.
+	for _, cur := range existing {
+		if handledExisting[cur.name] {
+			continue
+		}
+		if strings.HasPrefix(cur.name, "chk_") {
+			drops = append(drops, dropCheckSQL(t.name, cur.name))
+		}
+	}
+	return drops, adds
 }
 
 func hasMatchingIndex(existing []databaseIndex, target tableIndex) bool {

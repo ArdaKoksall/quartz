@@ -78,7 +78,7 @@ func formatSchemaDoc(doc schemaDoc) string {
 			}
 			b.WriteByte('\n')
 		}
-		if len(t.indexes) > 0 {
+		if len(t.indexes) > 0 || len(t.checks) > 0 {
 			if len(t.columns) > 0 {
 				b.WriteByte('\n')
 			}
@@ -88,6 +88,9 @@ func formatSchemaDoc(doc schemaDoc) string {
 					kind = "@@unique"
 				}
 				fmt.Fprintf(&b, "  %s(%s)\n", kind, strings.Join(idx.columns, ", "))
+			}
+			for _, chk := range t.checks {
+				fmt.Fprintf(&b, "  @@check(%s)\n", chk.expr.quartzExpr())
 			}
 		}
 		b.WriteString("}\n")
@@ -110,6 +113,13 @@ func formatColumnAttributes(c column) []string {
 		attrs = append(attrs, "@default(autoinc())")
 	} else if c.defaultVal != nil {
 		attrs = append(attrs, "@default("+c.defaultVal.quartz()+")")
+	}
+	if len(c.checks) > 0 {
+		ordered := append([]fieldCheck(nil), c.checks...)
+		sortFieldChecks(ordered)
+		for _, chk := range ordered {
+			attrs = append(attrs, chk.quartz())
+		}
 	}
 	if c.reference != nil {
 		attrs = append(attrs, formatReference(c.reference))

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Add first-class schema constraints for fields (`@minLen`, `@maxLen`, `@pattern`, `@min`, `@max`, `@positive`, `@negative`, `@nonNegative`) and table-level `@@check(...)` expressions, emitting named PostgreSQL `CHECK` constraints with offline validation in `quartz validate` and canonical formatting in `quartz fmt`.
+- Upgrade `quartz migrate plan` to automatically plan adding, updating, and removing Quartz-managed `CHECK` constraints, and upgrade `quartz introspect` to reverse-map PostgreSQL `CHECK` constraints back into `.quartz` field attributes and `@@check(...)` directives.
+- Add Go-side `<Model>Create.Validate()` and `<Model>Update.Validate()` methods (called automatically by write operations) and structured `*quartzgen.Error` responses with typed `ErrorCode` constants (`CodeValidation`, `CodeNotFound`, `CodeUniqueViolation`, `CodeForeignKey`, `CodeCheckViolation`, `CodeNotNull`, `CodeInvalidInput`, `CodeDatabase`), `AsError`, and `IsCode` helpers, plus the [Client errors and validation](docs/errors.md) reference.
+- Display table `CHECK` constraints in Quartz Panel's Columns schema view (`/api/tables/<id>`).
+- Update the VS Code extension and GoLand plugin to `0.3.0` with highlighting and snippets for constraints, `@@check(...)`, `null`, numbers, and operators.
+
 ## 0.2.0
 
 - Expand the schema language with `BigInt`, `Decimal`, `UUID`, `Bytes`, `Json` (`jsonb`), PostgreSQL `enum` declarations, rich `@default(...)` expressions (`now()`, `uuid()`, literal booleans/numbers/strings/enums), `@references(..., onDelete, onUpdate)`, and single or composite indexes (`@index`, `@@index`, `@@unique`).

@@ -53,12 +53,34 @@ Use `quartzgen.Set(&value)` to update a nullable field and `quartzgen.Set[*strin
 | `@default(uuid())` | Sets PostgreSQL's `DEFAULT gen_random_uuid()` on a `UUID` field. |
 | `@default(<literal>)` | Sets a literal default (`true`/`false`, integer, float, quoted string, or enum value). |
 | `@references(User.id)` | Adds a foreign key to an `@id` or `@unique` field of the same type. Optional `onDelete` and `onUpdate` actions accept `Cascade`, `SetNull` (nullable fields only), `Restrict`, or `NoAction`. |
+| `@minLen(n)` | Enforces a minimum length (`n >= 0`) on `String` (`char_length`) or `Bytes` (`octet_length`). |
+| `@maxLen(n)` | Enforces a maximum length (`n >= 0`) on `String` (`char_length`) or `Bytes` (`octet_length`). |
+| `@pattern("regex")` | Enforces a regular expression match on `String` (PostgreSQL `~` and Go `regexp`). |
+| `@min(n)` | Enforces `field >= n` on `Int`, `BigInt`, `Float`, or `Decimal`. |
+| `@max(n)` | Enforces `field <= n` on `Int`, `BigInt`, `Float`, or `Decimal`. |
+| `@positive` | Enforces `field > 0` on `Int`, `BigInt`, `Float`, or `Decimal`. |
+| `@negative` | Enforces `field < 0` on `Int`, `BigInt`, `Float`, or `Decimal`. |
+| `@nonNegative` | Enforces `field >= 0` on `Int`, `BigInt`, `Float`, or `Decimal`. |
+
+Each field constraint emits a named PostgreSQL `CHECK` constraint (`chk_<table>_<column>_<rule>`) and is also checked in Go by the generated `<Model>Create.Validate()` and `<Model>Update.Validate()` methods. On nullable fields, `NULL` values pass `CHECK` constraints as in PostgreSQL.
 
 ## Table attributes
 
-Declare composite unique constraints and composite indexes inside a table block:
+Declare composite unique constraints, composite indexes, and cross-column `CHECK` constraints inside a table block:
 
 ```quartz
+table Event {
+  Int id: @id @default(autoinc())
+  String title: @minLen(3) @maxLen(120)
+  Int price: @positive
+  Int? discount: @nonNegative
+  DateTime startAt
+  DateTime endAt
+
+  @@check(endAt > startAt)
+  @@check(discount == null || discount <= price)
+}
+
 table Membership {
   Int orgId: @references(Org.id, onDelete: Cascade)
   Int userId: @references(User.id, onDelete: Cascade)
@@ -69,6 +91,8 @@ table Membership {
 }
 ```
 
-Use `//` for a line comment and `/* … */` for a block comment (supported in both `quartz/schema.quartz` and `config.quartz`). `quartz validate` checks names, defaults, and attributes offline, and `quartz fmt` formats `quartz/schema.quartz` canonically.
+`@@check(...)` supports comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), logical operators (`&&`, `||`), parentheses, `null` checks on nullable fields (`IS NULL` / `IS NOT NULL`), and literals (integers, floats, strings, booleans, and enum values). Identifiers are checked against the table's fields offline and automatically quoted in PostgreSQL SQL.
 
-The client represents foreign keys as typed scalar fields. Use those fields as equality filters to fetch related records. For a multi-step operation in one transaction, pass the same pgx transaction to `quartzgen.New(tx)` or `client.WithTx(tx)`.
+Use `//` for a line comment and `/* … */` for a block comment (supported in both `quartz/schema.quartz` and `config.quartz`). `quartz validate` checks names, defaults, attributes, regex syntax, contradictory constraint bounds, and defaults that violate constraints offline. `quartz fmt` formats `quartz/schema.quartz` canonically.
+
+The client represents foreign keys as typed scalar fields. Use those fields as equality filters to fetch related records. For a multi-step operation in one transaction, pass the same pgx transaction to `quartzgen.New(tx)` or `client.WithTx(tx)`. See [Client errors and validation](errors.md) for structured error codes and `Validate()`.

@@ -85,6 +85,19 @@ WHERE n.nspname = pg_catalog.current_schema()
 ORDER BY c.relname, i.indisunique DESC, 3
 `
 
+const introspectChecksSQL = `
+SELECT c.relname::text,
+       con.conname::text,
+       pg_catalog.pg_get_constraintdef(con.oid)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_constraint con ON con.conrelid = c.oid
+WHERE n.nspname = pg_catalog.current_schema()
+  AND c.relkind IN ('r', 'p')
+  AND con.contype = 'c'
+ORDER BY c.relname, con.conname
+`
+
 // Introspect reads the current PostgreSQL schema and produces a Quartz schema definition.
 func Introspect(ctx context.Context) (IntrospectResult, error) {
 	conn, err := Connect(ctx)
@@ -192,6 +205,52 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 			return err
 		}
 		idxRows.Close()
+
+		chkRows, err := tx.Query(ctx, introspectChecksSQL)
+		if err != nil {
+			return err
+		}
+		for chkRows.Next() {
+			var tableName, conName, def string
+			if err := chkRows.Scan(&tableName, &conName, &def); err != nil {
+				chkRows.Close()
+				return err
+			}
+			t, ok := tableMap[tableName]
+			if !ok {
+				continue
+			}
+			colName, fc, tc, mapped := introspectPGCheck(def, t.columns, enumSet)
+			if !mapped {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s check constraint %q (%s) could not be mapped to a Quartz constraint", tableName, conName, def))
+				continue
+			}
+			if fc != nil {
+				for i := range t.columns {
+					if t.columns[i].name == colName {
+						if !slices.ContainsFunc(t.columns[i].checks, func(existing fieldCheck) bool {
+							return existing.kind == fc.kind
+						}) {
+							t.columns[i].checks = append(t.columns[i].checks, *fc)
+							sortFieldChecks(t.columns[i].checks)
+						}
+						break
+					}
+				}
+			} else if tc != nil {
+				key := tc.expr.quartzExpr()
+				if !slices.ContainsFunc(t.checks, func(existing tableCheck) bool {
+					return existing.expr.quartzExpr() == key
+				}) {
+					t.checks = append(t.checks, *tc)
+				}
+			}
+		}
+		if err := chkRows.Err(); err != nil {
+			chkRows.Close()
+			return err
+		}
+		chkRows.Close()
 
 		for _, name := range tableOrder {
 			doc.tables = append(doc.tables, *tableMap[name])

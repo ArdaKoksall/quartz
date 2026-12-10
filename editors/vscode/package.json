@@ -2,7 +2,7 @@
   "name": "quartz-schema",
   "displayName": "Quartz Schema",
   "description": "Quartz schema, configuration, migration highlighting, and Go client tools.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "ardakoksall",
   "license": "MIT",
   "repository": {

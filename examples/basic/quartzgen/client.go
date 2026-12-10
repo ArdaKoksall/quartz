@@ -5,6 +5,7 @@ package quartzgen
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -34,6 +35,115 @@ func (c *Client) WithTx(db DB) *Client {
 	return New(db)
 }
 
+// ErrorCode classifies Quartz validation and database errors.
+type ErrorCode string
+
+const (
+	CodeValidation      ErrorCode = "VALIDATION_ERROR"
+	CodeNotFound        ErrorCode = "NOT_FOUND"
+	CodeUniqueViolation ErrorCode = "UNIQUE_VIOLATION"
+	CodeForeignKey      ErrorCode = "FOREIGN_KEY_VIOLATION"
+	CodeCheckViolation  ErrorCode = "CHECK_VIOLATION"
+	CodeNotNull         ErrorCode = "NOT_NULL_VIOLATION"
+	CodeInvalidInput    ErrorCode = "INVALID_INPUT"
+	CodeDatabase        ErrorCode = "DATABASE_ERROR"
+)
+
+// Error is a structured error returned by Quartz validation and database operations.
+type Error struct {
+	Code       ErrorCode
+	Table      string
+	Field      string
+	Constraint string
+	Rule       string
+	Message    string
+	Err        error
+}
+
+func (e *Error) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("quartz %s: %s", e.Code, e.Message)
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("quartz %s: %v", e.Code, e.Err)
+	}
+	return fmt.Sprintf("quartz %s", e.Code)
+}
+
+func (e *Error) Unwrap() error {
+	return e.Err
+}
+
+// AsError extracts a Quartz *Error from err if present.
+func AsError(err error) (*Error, bool) {
+	var target *Error
+	if errors.As(err, &target) {
+		return target, true
+	}
+	return nil, false
+}
+
+// IsCode reports whether err is or wraps a Quartz *Error with the given code.
+func IsCode(err error, code ErrorCode) bool {
+	if qerr, ok := AsError(err); ok {
+		return qerr.Code == code
+	}
+	return false
+}
+
+func wrapError(table string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var existing *Error
+	if errors.As(err, &existing) {
+		return err
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &Error{
+			Code:    CodeNotFound,
+			Table:   table,
+			Message: fmt.Sprintf("%s record not found", table),
+			Err:     err,
+		}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		tbl := pgErr.TableName
+		if tbl == "" {
+			tbl = table
+		}
+		code := CodeDatabase
+		switch pgErr.Code {
+		case "23505":
+			code = CodeUniqueViolation
+		case "23503":
+			code = CodeForeignKey
+		case "23514":
+			code = CodeCheckViolation
+		case "23502":
+			code = CodeNotNull
+		default:
+			if strings.HasPrefix(pgErr.Code, "22") {
+				code = CodeInvalidInput
+			}
+		}
+		msg := pgErr.Message
+		if pgErr.Detail != "" {
+			msg += " (" + pgErr.Detail + ")"
+		}
+		return &Error{
+			Code:       code,
+			Table:      tbl,
+			Field:      pgErr.ColumnName,
+			Constraint: pgErr.ConstraintName,
+			Message:    msg,
+			Err:        err,
+		}
+	}
+	return err
+}
+
 func bind(args *[]any, value any) string {
 	*args = append(*args, value)
 	return "$" + strconv.Itoa(len(*args))
@@ -54,13 +164,13 @@ func sortDirectionSQL(dir SortOrder) (string, error) {
 	case Desc:
 		return "DESC", nil
 	default:
-		return "", errors.New("invalid sort order; expected Asc or Desc")
+		return "", &Error{Code: CodeInvalidInput, Message: "invalid sort order; expected Asc or Desc"}
 	}
 }
 
-func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
+func listRows[T any](ctx context.Context, db DB, table, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
 	if limit < 0 || limit > 1000 || offset < 0 {
-		return nil, errors.New("list requires a limit between 0 and 1000 and a nonnegative offset")
+		return nil, &Error{Code: CodeInvalidInput, Table: table, Message: "list requires a limit between 0 and 1000 and a nonnegative offset"}
 	}
 	if limit == 0 {
 		limit = 50
@@ -68,9 +178,13 @@ func listRows[T any](ctx context.Context, db DB, sql string, args []any, limit, 
 	sql += " LIMIT " + bind(&args, limit) + " OFFSET " + bind(&args, offset)
 	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, err
+		return nil, wrapError(table, err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+	if err != nil {
+		return nil, wrapError(table, err)
+	}
+	return items, nil
 }
 
 type User struct {
@@ -85,7 +199,14 @@ type UserCreate struct {
 	Email string
 }
 
+func (d UserCreate) Validate() error {
+	return nil
+}
+
 func (q UserQueries) CreateOne(ctx context.Context, data UserCreate) (User, error) {
+	if err := data.Validate(); err != nil {
+		return User{}, err
+	}
 	sql := "INSERT INTO \"User\""
 	var columns, placeholders []string
 	var args []any
@@ -134,7 +255,7 @@ func (f UserField) sqlColumn() (string, error) {
 	case UserFieldEmail:
 		return "\"email\"", nil
 	default:
-		return "", errors.New("unknown User field")
+		return "", &Error{Code: CodeInvalidInput, Table: "User", Message: "unknown User field"}
 	}
 }
 
@@ -192,12 +313,12 @@ func (q UserQueries) FindMany(ctx context.Context, options UserFindMany) ([]User
 		return nil, err
 	}
 	sql += orderSQL
-	return listRows(ctx, q.db, sql, args, options.Limit, options.Offset, scanUser)
+	return listRows(ctx, q.db, "User", sql, args, options.Limit, options.Offset, scanUser)
 }
 
 func (q UserQueries) FindFirst(ctx context.Context, options UserFindMany) (User, error) {
 	if options.Offset < 0 {
-		return User{}, errors.New("find requires a nonnegative offset")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "find requires a nonnegative offset"}
 	}
 	sql := "SELECT \"id\", \"email\" FROM \"User\""
 	var args []any
@@ -217,12 +338,16 @@ func (q UserQueries) Count(ctx context.Context, where UserFilter) (int64, error)
 	sql += whereUser(where, &args)
 	var count int64
 	err := q.db.QueryRow(ctx, sql, args...).Scan(&count)
-	return count, err
+	return count, wrapError("User", err)
 }
 
 type UserUpdate struct {
 	ID    *int32
 	Email *string
+}
+
+func (d UserUpdate) Validate() error {
+	return nil
 }
 
 func setUser(data UserUpdate, args *[]any) []string {
@@ -237,15 +362,18 @@ func setUser(data UserUpdate, args *[]any) []string {
 }
 
 func (q UserQueries) UpdateMany(ctx context.Context, where UserFilter, data UserUpdate) (int64, error) {
+	if err := data.Validate(); err != nil {
+		return 0, err
+	}
 	var args []any
 	fields := setUser(data, &args)
 	if len(fields) == 0 {
-		return 0, errors.New("update User requires at least one field")
+		return 0, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires at least one field"}
 	}
 	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + whereUser(where, &args)
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, wrapError("User", err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -256,7 +384,7 @@ func (q UserQueries) DeleteMany(ctx context.Context, where UserFilter) (int64, e
 	sql += whereUser(where, &args)
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, wrapError("User", err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -284,7 +412,7 @@ func UserByEmail(value string) UserWhereUnique {
 
 func (q UserQueries) FindOne(ctx context.Context, where UserWhereUnique) (User, error) {
 	if where.column == "" {
-		return User{}, errors.New("find User requires a unique selector")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "find User requires a unique selector"}
 	}
 	sql := "SELECT \"id\", \"email\" FROM \"User\" WHERE " + where.column + " = $1"
 	return scanUser(q.db.QueryRow(ctx, sql, where.value))
@@ -292,22 +420,25 @@ func (q UserQueries) FindOne(ctx context.Context, where UserWhereUnique) (User, 
 
 func (q UserQueries) Exists(ctx context.Context, where UserWhereUnique) (bool, error) {
 	if where.column == "" {
-		return false, errors.New("exists User requires a unique selector")
+		return false, &Error{Code: CodeInvalidInput, Table: "User", Message: "exists User requires a unique selector"}
 	}
 	sql := "SELECT EXISTS(SELECT 1 FROM \"User\" WHERE " + where.column + " = $1)"
 	var exists bool
 	err := q.db.QueryRow(ctx, sql, where.value).Scan(&exists)
-	return exists, err
+	return exists, wrapError("User", err)
 }
 
 func (q UserQueries) UpdateOne(ctx context.Context, where UserWhereUnique, data UserUpdate) (User, error) {
 	if where.column == "" {
-		return User{}, errors.New("update User requires a unique selector")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires a unique selector"}
+	}
+	if err := data.Validate(); err != nil {
+		return User{}, err
 	}
 	args := []any{where.value}
 	fields := setUser(data, &args)
 	if len(fields) == 0 {
-		return User{}, errors.New("update User requires at least one field")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires at least one field"}
 	}
 	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + " WHERE " + where.column + " = $1 RETURNING \"id\", \"email\""
 	return scanUser(q.db.QueryRow(ctx, sql, args...))
@@ -315,7 +446,13 @@ func (q UserQueries) UpdateOne(ctx context.Context, where UserWhereUnique, data 
 
 func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create UserCreate, update UserUpdate) (User, error) {
 	if conflict.column == "" {
-		return User{}, errors.New("upsert User requires a conflict key")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "upsert User requires a conflict key"}
+	}
+	if err := create.Validate(); err != nil {
+		return User{}, err
+	}
+	if err := update.Validate(); err != nil {
+		return User{}, err
 	}
 	var columns, placeholders []string
 	var args []any
@@ -327,7 +464,7 @@ func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create Use
 	placeholders = append(placeholders, bind(&args, create.Email))
 	updates := setUser(update, &args)
 	if len(updates) == 0 {
-		return User{}, errors.New("upsert User requires at least one update field")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "upsert User requires at least one update field"}
 	}
 	sql := "INSERT INTO \"User\""
 	if len(columns) == 0 {
@@ -341,7 +478,7 @@ func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create Use
 
 func (q UserQueries) DeleteOne(ctx context.Context, where UserWhereUnique) (User, error) {
 	if where.column == "" {
-		return User{}, errors.New("delete User requires a unique selector")
+		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "delete User requires a unique selector"}
 	}
 	sql := "DELETE FROM \"User\" WHERE " + where.column + " = $1 RETURNING \"id\", \"email\""
 	return scanUser(q.db.QueryRow(ctx, sql, where.value))
@@ -350,5 +487,5 @@ func (q UserQueries) DeleteOne(ctx context.Context, where UserWhereUnique) (User
 func scanUser(row pgx.Row) (User, error) {
 	var result User
 	err := row.Scan(&result.ID, &result.Email)
-	return result, err
+	return result, wrapError("User", err)
 }

@@ -1,8 +1,6 @@
 package quartz
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +28,7 @@ type table struct {
 	name    string
 	columns []column
 	indexes []tableIndex
+	checks  []tableCheck
 }
 
 type tableIndex struct {
@@ -47,6 +46,7 @@ type column struct {
 	nullable   bool
 	defaultVal *defaultExpr
 	reference  *reference
+	checks     []fieldCheck
 }
 
 type defaultKind int
@@ -182,19 +182,7 @@ func indexName(tableName string, cols []string, unique bool) string {
 	if unique {
 		prefix = "uq"
 	}
-	candidate := prefix + "_" + tableName + "_" + strings.Join(cols, "_")
-	if len(candidate) <= 63 {
-		return candidate
-	}
-	sum := sha256.Sum256([]byte(candidate))
-	hash := hex.EncodeToString(sum[:4])
-	maxBase := 63 - 1 - len(hash)
-	// Truncate cleanly on a UTF-8 rune boundary.
-	base := candidate[:maxBase]
-	for len(base) > 0 && (base[len(base)-1]&0xC0) == 0x80 {
-		base = base[:len(base)-1]
-	}
-	return base + "_" + hash
+	return truncatePGIdentifier(prefix + "_" + tableName + "_" + strings.Join(cols, "_"))
 }
 
 func createIndexSQL(tableName string, idx tableIndex, ifNotExists bool) string {
@@ -229,7 +217,8 @@ func (t table) allIndexes() []tableIndex {
 }
 
 func (t table) createSQL(ifNotExists bool) string {
-	parts := make([]string, 0, len(t.columns)+len(t.indexes))
+	allChecks := t.allChecks()
+	parts := make([]string, 0, len(t.columns)+len(t.indexes)+len(allChecks))
 	for _, c := range t.columns {
 		parts = append(parts, c.definitionSQL())
 	}
@@ -242,6 +231,9 @@ func (t table) createSQL(ifNotExists bool) string {
 			cols[i] = pgx.Identifier{c}.Sanitize()
 		}
 		parts = append(parts, "UNIQUE ("+strings.Join(cols, ", ")+")")
+	}
+	for _, chk := range allChecks {
+		parts = append(parts, chk.constraintSQL())
 	}
 	prefix := "CREATE TABLE "
 	if ifNotExists {
@@ -362,6 +354,12 @@ func parseSchema(input io.Reader) (schemaDoc, error) {
 			if err := validateColumnDefault(t.name, *col, enumNames); err != nil {
 				return schemaDoc{}, err
 			}
+			if err := validateColumnChecks(t.name, *col); err != nil {
+				return schemaDoc{}, err
+			}
+		}
+		if err := validateTableChecks(t, enumNames); err != nil {
+			return schemaDoc{}, err
 		}
 		tableNames[t.name] = *t
 	}
@@ -502,11 +500,9 @@ func (p *schemaParser) parseTable() (table, error) {
 			return table{}, p.errorf("expected '}' to close table %q", name)
 		}
 		if p.token == '@' {
-			idx, err := p.parseTableAttribute()
-			if err != nil {
+			if err := p.parseTableAttribute(&declared); err != nil {
 				return table{}, err
 			}
-			declared.indexes = append(declared.indexes, idx)
 			continue
 		}
 		field, err := p.parseColumn()
@@ -546,9 +542,17 @@ func (p *schemaParser) parseTable() (table, error) {
 	return declared, nil
 }
 
-func (p *schemaParser) parseTableAttribute() (tableIndex, error) {
+func (p *schemaParser) parseTableAttribute(t *table) error {
 	if !p.take("@") || !p.take("@") {
-		return tableIndex{}, p.errorf("expected table attribute @@index(...) or @@unique(...)")
+		return p.errorf("expected table attribute @@index(...), @@unique(...), or @@check(...)")
+	}
+	if p.take("check") {
+		chk, err := p.parseTableCheck()
+		if err != nil {
+			return err
+		}
+		t.checks = append(t.checks, chk)
+		return nil
 	}
 	var unique bool
 	switch {
@@ -557,16 +561,16 @@ func (p *schemaParser) parseTableAttribute() (tableIndex, error) {
 	case p.take("unique"):
 		unique = true
 	default:
-		return tableIndex{}, p.errorf("unsupported table attribute @@%s; expected @@index or @@unique", p.TokenText())
+		return p.errorf("unsupported table attribute @@%s; expected @@index, @@unique, or @@check", p.TokenText())
 	}
 	if !p.take("(") {
-		return tableIndex{}, p.errorf("expected '(' after table attribute")
+		return p.errorf("expected '(' after table attribute")
 	}
 	var cols []string
 	for {
 		colName, err := p.readName("field name")
 		if err != nil {
-			return tableIndex{}, err
+			return err
 		}
 		cols = append(cols, colName)
 		if p.take(",") {
@@ -575,9 +579,10 @@ func (p *schemaParser) parseTableAttribute() (tableIndex, error) {
 		if p.take(")") {
 			break
 		}
-		return tableIndex{}, p.errorf("expected ',' or ')' in table attribute")
+		return p.errorf("expected ',' or ')' in table attribute")
 	}
-	return tableIndex{columns: cols, unique: unique}, nil
+	t.indexes = append(t.indexes, tableIndex{columns: cols, unique: unique})
+	return nil
 }
 
 func (p *schemaParser) parseColumn() (column, error) {
@@ -631,6 +636,42 @@ func (p *schemaParser) parseColumn() (column, error) {
 			if err != nil {
 				return column{}, err
 			}
+		case p.take("minLen"):
+			val, err := p.parseLenArg("minLen")
+			if err != nil {
+				return column{}, err
+			}
+			field.checks = append(field.checks, fieldCheck{kind: checkMinLen, value: val})
+		case p.take("maxLen"):
+			val, err := p.parseLenArg("maxLen")
+			if err != nil {
+				return column{}, err
+			}
+			field.checks = append(field.checks, fieldCheck{kind: checkMaxLen, value: val})
+		case p.take("pattern"):
+			val, err := p.parsePatternArg()
+			if err != nil {
+				return column{}, err
+			}
+			field.checks = append(field.checks, fieldCheck{kind: checkPattern, value: val})
+		case p.take("min"):
+			val, err := p.parseNumberArg("min")
+			if err != nil {
+				return column{}, err
+			}
+			field.checks = append(field.checks, fieldCheck{kind: checkMin, value: val})
+		case p.take("max"):
+			val, err := p.parseNumberArg("max")
+			if err != nil {
+				return column{}, err
+			}
+			field.checks = append(field.checks, fieldCheck{kind: checkMax, value: val})
+		case p.take("positive"):
+			field.checks = append(field.checks, fieldCheck{kind: checkPositive})
+		case p.take("negative"):
+			field.checks = append(field.checks, fieldCheck{kind: checkNegative})
+		case p.take("nonNegative"):
+			field.checks = append(field.checks, fieldCheck{kind: checkNonNegative})
 		default:
 			return column{}, p.errorf("unsupported field attribute @%s", attribute)
 		}

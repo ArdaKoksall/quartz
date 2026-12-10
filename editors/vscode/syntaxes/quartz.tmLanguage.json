@@ -13,7 +13,9 @@
     },
     { "name": "support.type.quartz", "match": "\\b(?:Int|BigInt|String|Boolean|Float|Decimal|DateTime|UUID|Bytes|Json)\\b" },
     { "name": "constant.language.boolean.quartz", "match": "\\b(?:true|false)\\b" },
+    { "name": "constant.language.null.quartz", "match": "\\bnull\\b" },
     { "name": "constant.numeric.quartz", "match": "(?<![\\p{L}\\p{Nd}_])-?[0-9]+(?:\\.[0-9]+)?\\b" },
+    { "name": "keyword.operator.quartz", "match": "==|!=|<=|>=|&&|\\|\\||[<>]" },
     { "name": "storage.modifier.quartz", "match": "@@[\\p{L}_][\\p{L}\\p{Nd}_]*|@[\\p{L}_][\\p{L}\\p{Nd}_]*" },
     { "name": "support.function.quartz", "match": "\\b(?:env|autoinc|now|uuid)(?=\\s*\\()" },
     {

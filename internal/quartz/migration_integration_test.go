@@ -142,10 +142,10 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 		table Account {
 			UUID id: @id @default(uuid())
 			BigInt seq: @unique @default(autoinc())
-			String email: @unique
+			String email: @unique @minLen(5) @maxLen(64)
 			Role role: @index @default(Member)
 			Boolean active: @default(true)
-			Decimal balance: @default("0.00")
+			Decimal balance: @default("0.00") @nonNegative
 			DateTime createdAt: @default(now())
 			Json? meta
 			Bytes? avatar
@@ -182,12 +182,12 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 		table Account {
 			UUID id: @id @default(uuid())
 			BigInt seq: @unique @default(autoinc())
-			String email: @unique
+			String email: @unique @minLen(5) @maxLen(128)
 			Role role: @index @default(Member)
 			Boolean active: @default(true)
-			Int loginCount: @default(0)
-			String? bio
-			Decimal balance: @default("0.00")
+			Int loginCount: @default(0) @nonNegative
+			String? bio: @maxLen(200)
+			Decimal balance: @default("0.00") @nonNegative
 			DateTime createdAt: @default(now())
 			Json? meta
 			Bytes? avatar
@@ -213,6 +213,10 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 		`ALTER TYPE "Role" ADD VALUE IF NOT EXISTS 'Owner'`,
 		`ALTER TABLE "Account" ADD COLUMN "loginCount" integer DEFAULT 0 NOT NULL`,
 		`ALTER TABLE "Account" ADD COLUMN "bio" text`,
+		`ALTER TABLE "Account" DROP CONSTRAINT "chk_Account_email_maxLen"`,
+		`ALTER TABLE "Account" ADD CONSTRAINT "chk_Account_email_maxLen" CHECK (char_length("email") <= 128)`,
+		`ALTER TABLE "Account" ADD CONSTRAINT "chk_Account_loginCount_nonNegative" CHECK ("loginCount" >= 0)`,
+		`ALTER TABLE "Account" ADD CONSTRAINT "chk_Account_bio_maxLen" CHECK (char_length("bio") <= 200)`,
 		`ALTER TABLE "Account" ADD UNIQUE ("email", "role")`,
 	} {
 		if !strings.Contains(drySQL, want) {
@@ -241,7 +245,7 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 	if _, err := parseSchema(strings.NewReader(intro.Schema)); err != nil {
 		t.Fatalf("introspected schema failed to parse: %v\n%s", err, intro.Schema)
 	}
-	for _, want := range []string{"enum Role", "UUID id: @id @default(uuid())", "onDelete: Cascade", "@@unique(email, role)"} {
+	for _, want := range []string{"enum Role", "UUID id: @id @default(uuid())", "onDelete: Cascade", "@@unique(email, role)", "@minLen(5) @maxLen(128)", "@nonNegative"} {
 		if !strings.Contains(intro.Schema, want) {
 			t.Fatalf("introspected schema missing %q:\n%s", want, intro.Schema)
 		}
@@ -297,8 +301,11 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &tablesResp); err != nil {
 		t.Fatal(err)
 	}
-	var sessionID, emptyID uint32
+	var accountID, sessionID, emptyID uint32
 	for _, rel := range tablesResp.Tables {
+		if rel.Name == "Account" {
+			accountID = rel.ID
+		}
 		if rel.Name == "Session" {
 			sessionID = rel.ID
 		}
@@ -306,8 +313,24 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 			emptyID = rel.ID
 		}
 	}
-	if sessionID == 0 || emptyID == 0 {
-		t.Fatalf("missing Session or Empty in panel tables: %+v", tablesResp.Tables)
+	if accountID == 0 || sessionID == 0 || emptyID == 0 {
+		t.Fatalf("missing Account, Session, or Empty in panel tables: %+v", tablesResp.Tables)
+	}
+
+	// Verify Account page includes CHECK constraints in panel metadata.
+	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:5556/api/tables/%d", accountID), nil)
+	req.Host = "127.0.0.1:5556"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Account page status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var accountPage panelPage
+	if err := json.Unmarshal(rec.Body.Bytes(), &accountPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(accountPage.Checks) < 4 {
+		t.Fatalf("expected CHECK constraints on Account page, got %+v", accountPage.Checks)
 	}
 
 	// Verify Session page includes FK metadata, indexes, and totalCount.
@@ -355,6 +378,177 @@ func TestPostgresRichSchemaIntrospectAndPanel(t *testing.T) {
 	}
 	if !migResp.Available || len(migResp.Migrations) != 2 {
 		t.Fatalf("unexpected panel migrations: %+v", migResp)
+	}
+}
+
+func TestPostgresConstraintsEndToEnd(t *testing.T) {
+	ctx, _, _ := testDatabase(t)
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	t.Setenv("QUARTZ_MIGRATION_AUTHOR", "Quartz tests")
+	if err := Scaffold(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, schemaPath, `
+		table Event {
+			Int id: @id @default(autoinc())
+			String slug: @unique @minLen(3) @maxLen(30) @pattern("^[a-z0-9-]+$")
+			Int price: @positive
+			Int? discount: @nonNegative
+			DateTime startAt
+			DateTime endAt
+
+			@@check(endAt > startAt)
+			@@check(discount == null || discount <= price)
+		}
+	`)
+	if _, err := Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if drySQL, err := PlanMigrationDryRun(ctx); err != nil || drySQL != "" {
+		t.Fatalf("expected clean dry-run after init with constraints, got sql=%q err=%v", drySQL, err)
+	}
+
+	// Introspect must round-trip all field constraints and @@check expressions cleanly.
+	intro, err := Introspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intro.Warnings) != 0 {
+		t.Fatalf("unexpected introspect warnings: %v", intro.Warnings)
+	}
+	for _, want := range []string{
+		`@minLen(3) @maxLen(30) @pattern("^[a-z0-9-]+$")`,
+		`@positive`,
+		`@nonNegative`,
+		`@@check(endAt > startAt)`,
+		`@@check(discount == null || discount <= price)`,
+	} {
+		if !strings.Contains(intro.Schema, want) {
+			t.Fatalf("introspected schema missing %q:\n%s", want, intro.Schema)
+		}
+	}
+
+	// Remove @pattern and widen @maxLen(30) -> @maxLen(60); plan must auto-drop and re-add.
+	writeTestFile(t, schemaPath, `
+		table Event {
+			Int id: @id @default(autoinc())
+			String slug: @unique @minLen(3) @maxLen(60)
+			Int price: @positive
+			Int? discount: @nonNegative
+			DateTime startAt
+			DateTime endAt
+
+			@@check(endAt > startAt)
+			@@check(discount == null || discount <= price)
+		}
+	`)
+	drySQL, err := PlanMigrationDryRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`ALTER TABLE "Event" DROP CONSTRAINT "chk_Event_slug_pattern"`,
+		`ALTER TABLE "Event" DROP CONSTRAINT "chk_Event_slug_maxLen"`,
+		`ALTER TABLE "Event" ADD CONSTRAINT "chk_Event_slug_maxLen" CHECK (char_length("slug") <= 60)`,
+	} {
+		if !strings.Contains(drySQL, want) {
+			t.Fatalf("dry-run missing %q:\n%s", want, drySQL)
+		}
+	}
+	if _, err := PlanMigration(ctx, "update_event_checks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if drySQL, err := PlanMigrationDryRun(ctx); err != nil || drySQL != "" {
+		t.Fatalf("expected empty dry-run after applying check update/drop, got sql=%q err=%v", drySQL, err)
+	}
+
+	// Generate client and test live Postgres errors (CodeValidation, CodeUniqueViolation, CodeCheckViolation, CodeNotFound).
+	if _, err := Generate(); err != nil {
+		t.Fatal(err)
+	}
+	runConstraintClientTest(t, repo)
+}
+
+func runConstraintClientTest(t *testing.T, repo string) {
+	t.Helper()
+	goModData, err := os.ReadFile(filepath.Join(repo, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, "go.mod", strings.Replace(string(goModData), "module github.com/ArdaKoksall/quartz", "module example.test/constraints", 1))
+	if data, err := os.ReadFile(filepath.Join(repo, "go.sum")); err == nil {
+		writeTestFile(t, "go.sum", string(data))
+	}
+	writeTestFile(t, filepath.Join("quartzgen", "constraints_live_test.go"), `package quartzgen
+
+import (
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestLiveConstraintsAndErrors(t *testing.T) {
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	client := New(db)
+
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	disc := int32(20)
+	ev, err := client.Event.CreateOne(ctx, EventCreate{
+		Slug:     "launch-day",
+		Price:    100,
+		Discount: &disc,
+		StartAt:  t0,
+		EndAt:    t0.Add(2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create valid event: %v", err)
+	}
+
+	// Go-side validation catches @minLen before hitting Postgres.
+	if _, err := client.Event.CreateOne(ctx, EventCreate{
+		Slug: "ab", Price: 100, StartAt: t0, EndAt: t0.Add(time.Hour),
+	}); !IsCode(err, CodeValidation) {
+		t.Fatalf("expected CodeValidation for short slug, got %v", err)
+	}
+
+	// Duplicate slug triggers PostgreSQL unique_violation -> CodeUniqueViolation.
+	if _, err := client.Event.CreateOne(ctx, EventCreate{
+		Slug: "launch-day", Price: 50, StartAt: t0, EndAt: t0.Add(time.Hour),
+	}); !IsCode(err, CodeUniqueViolation) {
+		t.Fatalf("expected CodeUniqueViolation, got %v", err)
+	}
+
+	// Partial UpdateOne lowering Price below stored Discount triggers PostgreSQL CHECK -> CodeCheckViolation.
+	lowPrice := int32(10)
+	if _, err := client.Event.UpdateOne(ctx, EventByID(ev.ID), EventUpdate{Price: &lowPrice}); !IsCode(err, CodeCheckViolation) {
+		t.Fatalf("expected CodeCheckViolation on partial update violating @@check, got %v", err)
+	}
+
+	// Missing record -> CodeNotFound and still matches pgx.ErrNoRows.
+	_, err = client.Event.FindOne(ctx, EventByID(999999))
+	if !IsCode(err, CodeNotFound) || !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("expected CodeNotFound wrapping pgx.ErrNoRows, got %v", err)
+	}
+}
+`)
+	cmd := exec.Command("go", "test", "./quartzgen")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("live constraint client test failed: %v\n%s", err, output)
 	}
 }
 

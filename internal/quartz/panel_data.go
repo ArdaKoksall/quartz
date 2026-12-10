@@ -44,6 +44,11 @@ type panelIndex struct {
 	Definition string   `json:"definition"`
 }
 
+type panelCheck struct {
+	Name       string `json:"name"`
+	Definition string `json:"definition"`
+}
+
 type panelMigration struct {
 	Version   int64     `json:"version"`
 	Name      string    `json:"name"`
@@ -65,6 +70,7 @@ type panelQuery struct {
 type panelPage struct {
 	Columns    []panelColumn `json:"columns"`
 	Indexes    []panelIndex  `json:"indexes"`
+	Checks     []panelCheck  `json:"checks"`
 	Rows       [][]*string   `json:"rows"`
 	HasMore    bool          `json:"hasMore"`
 	TotalCount int64         `json:"totalCount"`
@@ -132,6 +138,13 @@ JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
 WHERE i.indrelid = $1 AND i.indisvalid
 ORDER BY i.indisprimary DESC, i.indisunique DESC, idx.relname`
 
+const panelChecksSQL = `
+SELECT con.conname::text,
+       pg_catalog.pg_get_constraintdef(con.oid)
+FROM pg_catalog.pg_constraint con
+WHERE con.conrelid = $1 AND con.contype = 'c'
+ORDER BY con.conname`
+
 func (s panelStore) relations(ctx context.Context) ([]panelRelation, error) {
 	rows, err := s.pool.Query(ctx, panelRelationsSQL+" ORDER BY n.nspname, c.relname")
 	if err != nil {
@@ -187,6 +200,17 @@ func (s panelStore) page(ctx context.Context, id uint32, params panelQuery) (pan
 	if indexes == nil {
 		indexes = []panelIndex{}
 	}
+	chkRows, err := s.pool.Query(ctx, panelChecksSQL, id)
+	if err != nil {
+		return panelPage{}, err
+	}
+	checks, err := pgx.CollectRows(chkRows, pgx.RowToStructByPos[panelCheck])
+	if err != nil {
+		return panelPage{}, err
+	}
+	if checks == nil {
+		checks = []panelCheck{}
+	}
 
 	data, totalCount, err := s.pageRows(ctx, table, columns, params, false)
 	var pgErr *pgconn.PgError
@@ -201,6 +225,7 @@ func (s panelStore) page(ctx context.Context, id uint32, params panelQuery) (pan
 	return panelPage{
 		Columns:    columns,
 		Indexes:    indexes,
+		Checks:     checks,
 		Rows:       data[:min(len(data), params.limit)],
 		HasMore:    hasMore,
 		TotalCount: totalCount,

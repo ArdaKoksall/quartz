@@ -9,6 +9,9 @@ final class QuartzLexer extends LexerBase {
     static final IElementType TYPE = element("TYPE");
     static final IElementType FUNCTION = element("FUNCTION");
     static final IElementType PROPERTY = element("PROPERTY");
+    static final IElementType KEYWORD_LITERAL = element("KEYWORD_LITERAL");
+    static final IElementType NUMBER = element("NUMBER");
+    static final IElementType OPERATOR = element("OPERATOR");
     static final IElementType IDENTIFIER = element("IDENTIFIER");
     static final IElementType DIRECTIVE = element("DIRECTIVE");
     static final IElementType STRING = element("STRING");
@@ -52,6 +55,20 @@ final class QuartzLexer extends LexerBase {
             case '?', '.', ',' -> PUNCTUATION;
             case '"' -> readString();
             case '/' -> readComment();
+            case '=' -> consumeIf('=') ? OPERATOR : TokenType.BAD_CHARACTER;
+            case '!' -> consumeIf('=') ? OPERATOR : TokenType.BAD_CHARACTER;
+            case '<', '>' -> {
+                consumeIf('=');
+                yield OPERATOR;
+            }
+            case '&' -> consumeIf('&') ? OPERATOR : TokenType.BAD_CHARACTER;
+            case '|' -> consumeIf('|') ? OPERATOR : TokenType.BAD_CHARACTER;
+            case '-' -> {
+                if (tokenEnd < bufferEnd && isAsciiDigit(buffer.charAt(tokenEnd))) {
+                    yield readNumber();
+                }
+                yield OPERATOR;
+            }
             case '@' -> {
                 if (tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == '@') {
                     tokenEnd++;
@@ -59,8 +76,38 @@ final class QuartzLexer extends LexerBase {
                 readIdentifier();
                 yield DIRECTIVE;
             }
-            default -> readWord();
+            default -> {
+                if (isAsciiDigit(first)) {
+                    yield readNumber();
+                }
+                yield readWord();
+            }
         };
+    }
+
+    private boolean consumeIf(char expected) {
+        if (tokenEnd < bufferEnd && buffer.charAt(tokenEnd) == expected) {
+            tokenEnd++;
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isAsciiDigit(char ch) {
+        return ch >= '0' && ch <= '9';
+    }
+
+    private IElementType readNumber() {
+        while (tokenEnd < bufferEnd && isAsciiDigit(buffer.charAt(tokenEnd))) {
+            tokenEnd++;
+        }
+        if (tokenEnd + 1 < bufferEnd && buffer.charAt(tokenEnd) == '.' && isAsciiDigit(buffer.charAt(tokenEnd + 1))) {
+            tokenEnd++;
+            while (tokenEnd < bufferEnd && isAsciiDigit(buffer.charAt(tokenEnd))) {
+                tokenEnd++;
+            }
+        }
+        return NUMBER;
     }
 
     private IElementType readWord() {
@@ -79,6 +126,7 @@ final class QuartzLexer extends LexerBase {
         return switch (buffer.subSequence(tokenStart, tokenEnd).toString()) {
             case "table", "enum" -> TABLE;
             case "Int", "BigInt", "String", "Boolean", "Float", "Decimal", "DateTime", "UUID", "Bytes", "Json" -> TYPE;
+            case "true", "false", "null", "Cascade", "SetNull", "Restrict", "NoAction" -> KEYWORD_LITERAL;
             case "env", "autoinc", "now", "uuid" -> followedBy('(') ? FUNCTION : IDENTIFIER;
             case "databaseUrl", "createdAt", "name", "createdBy", "onDelete", "onUpdate" -> followedBy(':') ? PROPERTY : IDENTIFIER;
             default -> IDENTIFIER;
