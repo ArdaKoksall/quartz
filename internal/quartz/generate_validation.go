@@ -15,6 +15,7 @@ type validationCodegen struct {
 	hasStringLen bool
 	hasFloat     bool
 	hasDecimal   bool
+	hasJSON      bool
 	hasPattern   bool
 	hasTableChk  bool
 	patterns     []clientPattern
@@ -29,11 +30,11 @@ func (g *validationCodegen) buildModelValidation(t table, modelName string) (cre
 	var createBuf, updateBuf strings.Builder
 	for _, col := range t.columns {
 		fieldGoName := goName(col.name)
-		// Register pattern vars once per column.
+		// Register pattern vars once per column using collision-free monotonic indices.
 		var patVar string
 		for _, chk := range col.checks {
 			if chk.kind == checkPattern {
-				patVar = "pattern" + modelName + fieldGoName
+				patVar = fmt.Sprintf("quartzPattern%d", len(g.patterns))
 				g.hasPattern = true
 				g.patterns = append(g.patterns, clientPattern{VarName: patVar, Pattern: chk.value})
 			}
@@ -354,7 +355,26 @@ func (g *validationCodegen) emitCompareGo(e checkCompareExpr, cols map[string]co
 		lExpr := operandAsBool(e.left, lCol, isUpdate)
 		rExpr := operandAsBool(e.right, rCol, isUpdate)
 		fmt.Fprintf(&b, "\tif %s %s %s { return triTrue, nil }\n\treturn triFalse, nil\n", lExpr, e.op, rExpr)
-	default: // String, UUID, Json
+	case "UUID":
+		lExpr := operandAsString(e.left, lCol, isUpdate, false)
+		rExpr := operandAsString(e.right, rCol, isUpdate, false)
+		if e.op == "==" {
+			fmt.Fprintf(&b, "\tif strings.EqualFold(%s, %s) { return triTrue, nil }\n\treturn triFalse, nil\n", lExpr, rExpr)
+		} else {
+			fmt.Fprintf(&b, "\tif !strings.EqualFold(%s, %s) { return triTrue, nil }\n\treturn triFalse, nil\n", lExpr, rExpr)
+		}
+	case "Json":
+		g.hasJSON = true
+		lExpr := operandAsString(e.left, lCol, isUpdate, false)
+		rExpr := operandAsString(e.right, rCol, isUpdate, false)
+		fmt.Fprintf(&b, "\teq, err := compareJSONEqual(%s, %s)\n", lExpr, rExpr)
+		b.WriteString("\tif err != nil { return triFalse, err }\n")
+		if e.op == "==" {
+			b.WriteString("\tif eq { return triTrue, nil }\n\treturn triFalse, nil\n")
+		} else {
+			b.WriteString("\tif !eq { return triTrue, nil }\n\treturn triFalse, nil\n")
+		}
+	default: // String
 		lExpr := operandAsString(e.left, lCol, isUpdate, false)
 		rExpr := operandAsString(e.right, rCol, isUpdate, false)
 		fmt.Fprintf(&b, "\tif %s %s %s { return triTrue, nil }\n\treturn triFalse, nil\n", lExpr, e.op, rExpr)

@@ -9,11 +9,12 @@ import (
 
 // Scaffold creates starter workspace files and keeps any existing files.
 func Scaffold() error {
+	paths := workspacePaths()
 	files := []struct{ path, content string }{
 		{"config.quartz", "databaseUrl: env(\"DATABASE_URL\")\n"},
 		{".env.example", "DATABASE_URL=postgres://postgres:postgres@localhost:5432/quartz_app?sslmode=disable\n"},
 		{".gitignore", ".env\n"},
-		{schemaPath, "table User {\n  Int id: @id @default(autoinc())\n  String email: @unique\n}\n"},
+		{paths.SchemaPath, "table User {\n  Int id: @id @default(autoinc())\n  String email: @unique\n}\n"},
 	}
 	for _, file := range files {
 		if err := os.MkdirAll(filepath.Dir(file.path), 0755); err != nil {

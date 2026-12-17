@@ -53,6 +53,11 @@ test('highlights Quartz schema, config, migration metadata, and comments', async
     ['}', '}', 'punctuation.section.braces.quartz'],
     ['databaseUrl: env("DATABASE_URL")', 'databaseUrl', 'variable.other.property.quartz'],
     ['databaseUrl: env("DATABASE_URL")', 'DATABASE_URL', 'string.quoted.double.quartz'],
+    ['schema: "quartz/schema.quartz"', 'schema', 'variable.other.property.quartz'],
+    ['migrations: "quartz/migrations"', 'migrations', 'variable.other.property.quartz'],
+    ['output: "quartzgen/client.go"', 'output', 'variable.other.property.quartz'],
+    ['seed: "quartz/seed.sql"', 'seed', 'variable.other.property.quartz'],
+    ['  Float scale: @default(1.5e-3)', '1.5e-3', 'constant.numeric.quartz'],
     ['createdBy: "Someone"', 'createdBy', 'variable.other.property.quartz'],
   ]) {
     const result = grammar.tokenizeLine(line, state);

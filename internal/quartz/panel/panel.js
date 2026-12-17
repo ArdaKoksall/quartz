@@ -5,8 +5,10 @@ const state = {
   tables: [],
   table: null,
   page: null,
-  mode: "table", // "table" | "migrations"
+  mode: "table", // "table" | "migrations" | "schema" | "query"
   migrations: null,
+  schemaOverview: null,
+  queryResult: null,
   view: "records",
   limit: 25,
   offset: 0,
@@ -35,6 +37,29 @@ function gridIcon() {
 
 async function getJSON(url, signal) {
   const response = await fetch(url, { signal });
+  const text = await response.text();
+  let body = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    throw new Error(body?.error || text.trim() || response.statusText || "The panel could not complete this request.");
+  }
+  if (body === null) {
+    throw new Error("The panel received an unexpected empty response.");
+  }
+  return body;
+}
+
+async function postJSON(url, payload, signal) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
   const text = await response.text();
   let body = null;
   try {
@@ -100,6 +125,8 @@ function renderNavigation() {
     }
     navigation.append(group);
   }
+  byId("query-nav").setAttribute("aria-current", String(state.mode === "query"));
+  byId("schema-nav").setAttribute("aria-current", String(state.mode === "schema"));
   byId("migrations-nav").setAttribute("aria-current", String(state.mode === "migrations"));
 }
 
@@ -111,16 +138,34 @@ function showSidebar(open) {
 function renderHeading() {
   const breadcrumb = byId("breadcrumb");
   breadcrumb.textContent = "Database";
+  byId("migrations-panel").hidden = state.mode !== "migrations";
+  byId("schema-panel").hidden = state.mode !== "schema";
+  byId("query-panel").hidden = state.mode !== "query";
+
   if (state.mode === "migrations") {
     byId("title").textContent = "Migrations";
     byId("relation-context").textContent = "quartz_meta · Migration history";
     breadcrumb.append(node("span", "separator", "/"), node("strong", "", "Migrations"));
     byId("browser").hidden = true;
-    byId("migrations-panel").hidden = false;
     byId("message").hidden = true;
     return;
   }
-  byId("migrations-panel").hidden = true;
+  if (state.mode === "schema") {
+    byId("title").textContent = "Schema & Enums";
+    byId("relation-context").textContent = "PostgreSQL · Enums & Foreign Keys";
+    breadcrumb.append(node("span", "separator", "/"), node("strong", "", "Schema & Enums"));
+    byId("browser").hidden = true;
+    byId("message").hidden = true;
+    return;
+  }
+  if (state.mode === "query") {
+    byId("title").textContent = "SQL Query";
+    byId("relation-context").textContent = "PostgreSQL · Read-only runner";
+    breadcrumb.append(node("span", "separator", "/"), node("strong", "", "SQL Query"));
+    byId("browser").hidden = true;
+    byId("message").hidden = true;
+    return;
+  }
   byId("title").textContent = state.table?.name || "Database";
   byId("relation-context").textContent = state.table ? `${state.table.schema} · ${state.table.kind}` : "PostgreSQL";
   if (state.table) {
@@ -210,6 +255,190 @@ function renderMigrations(history) {
   container.replaceChildren(table);
 }
 
+async function openSchemaOverview() {
+  clearTimeout(searchTimer);
+  showSidebar(false);
+  state.request?.abort();
+  state.mode = "schema";
+  renderNavigation();
+  renderHeading();
+  const container = byId("schema-data");
+  container.setAttribute("aria-busy", "true");
+  const loadingMsg = node("div", "empty-state");
+  showMessage(loadingMsg, "Loading schema overview…");
+  container.replaceChildren(loadingMsg);
+  try {
+    const overview = await getJSON("/api/schema");
+    state.schemaOverview = overview;
+    renderSchemaOverview(overview);
+  } catch (error) {
+    const errMsg = node("div", "empty-state");
+    showMessage(errMsg, "Could not load schema overview", error.message, openSchemaOverview);
+    container.replaceChildren(errMsg);
+  } finally {
+    container.setAttribute("aria-busy", "false");
+  }
+}
+
+function renderSchemaOverview(overview) {
+  const container = byId("schema-data");
+  const wrapper = node("div", "schema-view");
+  const hasEnums = overview.enums && overview.enums.length > 0;
+  const hasFKs = overview.foreignKeys && overview.foreignKeys.length > 0;
+  if (!hasEnums && !hasFKs) {
+    const msg = node("div", "empty-state");
+    showMessage(msg, "No enums or foreign keys", "Declare enums or @references(...) in quartz/schema.quartz to see them here.");
+    container.replaceChildren(msg);
+    return;
+  }
+  if (hasEnums) {
+    wrapper.append(node("h3", "section-subhead", `Enums (${overview.enums.length})`));
+    const table = node("table", "data-table");
+    table.setAttribute("aria-label", "PostgreSQL enums");
+    const header = table.createTHead().insertRow();
+    for (const label of ["Schema", "Enum", "Values"]) header.append(headerCell(label));
+    const body = table.createTBody();
+    for (const en of overview.enums) {
+      const row = body.insertRow();
+      const pills = node("div", "enum-pill-list");
+      for (const v of en.values || []) pills.append(node("span", "enum-pill", v));
+      const valCell = node("td");
+      valCell.append(pills);
+      row.append(node("td", "schema-value schema-muted", en.schema), node("td", "schema-value", en.name), valCell);
+    }
+    wrapper.append(table);
+  }
+  if (hasFKs) {
+    wrapper.append(node("h3", "section-subhead", `Foreign key relationships (${overview.foreignKeys.length})`));
+    const table = node("table", "data-table");
+    table.setAttribute("aria-label", "Foreign key relationships");
+    const header = table.createTHead().insertRow();
+    for (const label of ["Source", "Target", "On Delete", "On Update"]) header.append(headerCell(label));
+    const body = table.createTBody();
+    for (const fk of overview.foreignKeys) {
+      const row = body.insertRow();
+      const srcCell = node("td", "schema-value");
+      const srcTable = state.tables.find((t) => t.id === fk.sourceTableId);
+      if (srcTable) {
+        const link = node("button", "fk-link", `${fk.sourceTable}.${fk.sourceColumn}`);
+        link.type = "button";
+        link.addEventListener("click", () => selectTable(srcTable));
+        srcCell.append(link);
+      } else {
+        srcCell.textContent = `${fk.sourceTable}.${fk.sourceColumn}`;
+      }
+      const tgtCell = node("td", "schema-value");
+      const tgtTable = state.tables.find((t) => t.id === fk.targetTableId);
+      if (tgtTable) {
+        const link = node("button", "fk-link", `${fk.targetTable}.${fk.targetColumn}`);
+        link.type = "button";
+        link.addEventListener("click", () => selectTable(tgtTable));
+        tgtCell.append(link);
+      } else {
+        tgtCell.textContent = `${fk.targetTable}.${fk.targetColumn}`;
+      }
+      row.append(srcCell, tgtCell, node("td", "schema-value schema-muted", fk.onDelete), node("td", "schema-value schema-muted", fk.onUpdate));
+    }
+    wrapper.append(table);
+  }
+  container.replaceChildren(wrapper);
+}
+
+function openQueryRunner() {
+  clearTimeout(searchTimer);
+  showSidebar(false);
+  state.request?.abort();
+  state.mode = "query";
+  renderNavigation();
+  renderHeading();
+  if (!byId("sql-input").value.trim() && state.table) {
+    byId("sql-input").value = `SELECT * FROM "${state.table.name}" LIMIT 25;`;
+  }
+  if (!state.queryResult) {
+    const empty = node("div", "empty-state");
+    showMessage(empty, "Run a read-only SQL query", "Queries execute inside a PostgreSQL READ ONLY transaction.");
+    byId("query-results").replaceChildren(empty);
+  }
+}
+
+async function runQuery() {
+  const sql = byId("sql-input").value.trim();
+  const container = byId("query-results");
+  const runBtn = byId("run-query");
+  if (!sql) return;
+  runBtn.disabled = true;
+  container.setAttribute("aria-busy", "true");
+  const loadingMsg = node("div", "empty-state");
+  showMessage(loadingMsg, "Running query…");
+  container.replaceChildren(loadingMsg);
+  try {
+    const res = await postJSON("/api/query", { sql });
+    state.queryResult = res;
+    byId("query-meta").textContent = `${res.rowCount} row(s)${res.truncated ? " (capped at 500)" : ""} · ${res.durationMs} ms · Read-only`;
+    byId("query-export-csv").disabled = !res.rows.length;
+    byId("query-export-json").disabled = !res.rows.length;
+    renderQueryResults(res);
+  } catch (error) {
+    state.queryResult = null;
+    byId("query-export-csv").disabled = true;
+    byId("query-export-json").disabled = true;
+    const errMsg = node("div", "empty-state");
+    showMessage(errMsg, "Query error", error.message);
+    container.replaceChildren(errMsg);
+  } finally {
+    runBtn.disabled = false;
+    container.setAttribute("aria-busy", "false");
+  }
+}
+
+function renderQueryResults(res) {
+  const container = byId("query-results");
+  if (!res.columns || !res.columns.length) {
+    const msg = node("div", "empty-state");
+    showMessage(msg, "Query completed", "The query returned no columns.");
+    container.replaceChildren(msg);
+    return;
+  }
+  const table = node("table", "data-table");
+  table.setAttribute("aria-label", "SQL query results");
+  const header = table.createTHead().insertRow();
+  header.append(headerCell("#", "row-index"));
+  for (const col of res.columns) header.append(headerCell(col));
+  const body = table.createTBody();
+  if (!res.rows.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = res.columns.length + 1;
+    cell.className = "empty-cell";
+    const msg = node("div", "empty-state");
+    showMessage(msg, "0 rows returned");
+    cell.append(msg);
+  }
+  res.rows.forEach((values, idx) => {
+    const row = body.insertRow();
+    row.append(node("td", "row-index", String(idx + 1)));
+    for (const v of values) {
+      const cell = row.insertCell();
+      cell.append(node("span", v === null ? "cell null" : "cell", v ?? "NULL"));
+    }
+  });
+  container.replaceChildren(table);
+}
+
+function exportQueryCSV() {
+  const res = state.queryResult;
+  if (!res || !res.rows.length) return;
+  const header = res.columns.map(escapeCSV).join(",");
+  const rows = res.rows.map((vals) => vals.map(escapeCSV).join(","));
+  downloadFile("query-results.csv", "text/csv;charset=utf-8", [header, ...rows].join("\n") + "\n");
+}
+
+function exportQueryJSON() {
+  const res = state.queryResult;
+  if (!res || !res.rows.length) return;
+  const records = res.rows.map((vals) => Object.fromEntries(res.columns.map((col, i) => [col, vals[i]])));
+  downloadFile("query-results.json", "application/json", JSON.stringify(records, null, 2) + "\n");
+}
+
 async function loadTables() {
   const refresh = byId("refresh");
   refresh.disabled = true;
@@ -223,6 +452,16 @@ async function loadTables() {
     if (state.mode === "migrations") {
       renderNavigation();
       await openMigrations();
+      return;
+    }
+    if (state.mode === "schema") {
+      renderNavigation();
+      await openSchemaOverview();
+      return;
+    }
+    if (state.mode === "query") {
+      renderNavigation();
+      renderHeading();
       return;
     }
     const current = state.tables.find((table) => table.id === state.table?.id);
@@ -495,7 +734,7 @@ function renderPage() {
 function recordRange(page) {
   if (!page) return "";
   const total = typeof page.totalCount === "number" ? page.totalCount : null;
-  if (!page.rows.length) return total === 0 ? "0 records" : "0 records";
+  if (!page.rows.length) return "0 records";
   const first = state.offset + 1;
   const last = state.offset + page.rows.length;
   const suffix = total !== null ? ` of ${total.toLocaleString()}` : "";
@@ -529,26 +768,25 @@ function downloadFile(filename, mime, content) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportCurrentJSON() {
-  if (!state.page || !state.table) return;
-  const records = state.page.rows.map((values) =>
-    Object.fromEntries(state.page.columns.map((col, idx) => [col.name, values[idx]])),
-  );
-  downloadFile(`${state.table.name}.json`, "application/json", JSON.stringify(records, null, 2) + "\n");
+function exportTable(format) {
+  if (!state.table) return;
+  const params = new URLSearchParams({
+    format,
+    search: state.search,
+    sort: state.sort,
+    direction: state.direction,
+  });
+  window.location.href = `/api/tables/${state.table.id}/export?${params}`;
 }
+
+function exportCurrentJSON() { exportTable("json"); }
+function exportCurrentCSV() { exportTable("csv"); }
 
 function escapeCSV(val) {
   if (val === null || val === undefined) return "";
   const str = String(val);
   if (/[",\n\r]/.test(str)) return `"${str.replaceAll('"', '""')}"`;
   return str;
-}
-
-function exportCurrentCSV() {
-  if (!state.page || !state.table) return;
-  const header = state.page.columns.map((col) => escapeCSV(col.name)).join(",");
-  const rows = state.page.rows.map((values) => values.map(escapeCSV).join(","));
-  downloadFile(`${state.table.name}.csv`, "text/csv;charset=utf-8", [header, ...rows].join("\n") + "\n");
 }
 
 function initTheme() {
@@ -570,7 +808,18 @@ byId("theme-toggle").addEventListener("click", () => {
 byId("table-search").addEventListener("input", renderNavigation);
 byId("menu").addEventListener("click", () => showSidebar(!byId("sidebar").classList.contains("open")));
 byId("refresh").addEventListener("click", loadTables);
+byId("query-nav").addEventListener("click", openQueryRunner);
+byId("schema-nav").addEventListener("click", openSchemaOverview);
 byId("migrations-nav").addEventListener("click", openMigrations);
+byId("run-query").addEventListener("click", runQuery);
+byId("query-export-csv").addEventListener("click", exportQueryCSV);
+byId("query-export-json").addEventListener("click", exportQueryJSON);
+byId("sql-input").addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    runQuery();
+  }
+});
 byId("records-tab").addEventListener("click", () => { state.view = "records"; renderPage(); });
 byId("columns-tab").addEventListener("click", () => { state.view = "columns"; renderPage(); });
 byId("export-csv").addEventListener("click", exportCurrentCSV);

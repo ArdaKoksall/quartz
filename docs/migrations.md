@@ -8,7 +8,7 @@ Use one Quartz workspace per database. Quartz plans against the connection's cur
 
 ## Follow-up migrations
 
-`quartz migrate plan <name>` compares declared enums, tables, columns, defaults, foreign keys, and indexes with the development database after all checked-in migrations are applied. It writes the next numbered directory when it finds supported additions:
+`quartz migrate plan <name>` compares declared enums, tables, columns, defaults, foreign keys, checks, and indexes with the development database after all checked-in migrations are applied. By default it drafts safe additive changes (plus Quartz-managed `CHECK` constraint sync):
 
 - New enums and new values added to existing enums
 - New tables (including defaults, foreign keys with referential actions, `CHECK` constraints, and indexes)
@@ -16,24 +16,41 @@ Use one Quartz workspace per database. Quartz plans against the connection's cur
 - New foreign keys, `@index`, `@@index(...)`, and `@@unique(...)` constraints
 - Added, updated, or removed Quartz-managed `CHECK` constraints (`@minLen`, `@maxLen`, `@pattern`, `@min`, `@max`, `@positive`, `@negative`, `@nonNegative`, and `@@check(...)`)
 
-Run `quartz migrate plan --dry-run` to preview the planned SQL on stdout without creating a migration directory. Open any drafted `migration.sql` before applying it.
+Pass `--allow-destructive` to also plan column alterations (nullability, defaults, types), dropped columns, dropped indexes, dropped tables, and dropped enums with explicit SQL warnings at the top of the drafted `migration.sql`.
 
-For a change that needs custom SQL (such as renames, drops, type changes, or backfills), run `quartz migrate new <name>` to create the next numbered migration directory and edit its `migration.sql`. Follow-up metadata is optional when writing files by hand. Keep the final definition in `quartz/schema.quartz` in sync with the SQL.
+Run `quartz migrate plan --dry-run` (optionally with `--allow-destructive`) to preview SQL on stdout without creating a migration directory. Use `quartz migrate diff` (or `--format sql`, `--exit-code`) to inspect drift without modifying anything.
 
-Planning examines enums and tables declared in the current schema. Quartz reports the specific mismatch when an existing column differs from the schema, and entire-table removals require authored SQL. The planner uses actual PostgreSQL state, so use a development database built from the committed migrations when drafting changes.
+For custom SQL (such as renames or data backfills), run `quartz migrate new <name>` (or `quartz migrate new --with-down <name>` to also create a `down.sql` rollback script). Comment-only non-zero migrations are rejected before applying so untouched stubs are never silently recorded.
+
+For rapid local iteration:
+- `quartz migrate dev [name]` validates, applies pending migrations, drafts and applies any new migration, and regenerates the Go client in one step.
+- `quartz db push [--dry-run] [--accept-data-loss]` pushes `quartz/schema.quartz` directly to a development database without creating migration files.
+
+## Reset, drop, truncate, and seed
+
+- `quartz db reset` (alias: `quartz migrate reset`) drops and recreates the database, re-applies all migrations, and runs `quartz/seed.sql` if present.
+- `quartz db reset --hard` additionally removes all local `quartz/migrations/*` directories, regenerates a fresh `0_init` from `quartz/schema.quartz`, applies it, seeds if present, and regenerates the Go client.
+- `quartz db reset --schema-only` wipes the current schema and `quartz_meta` in place for managed PostgreSQL environments where the role cannot drop/create databases.
+- `quartz db drop` drops the configured database (refusing `postgres`, `template0`, and `template1`).
+- `quartz db truncate [table...]` truncates tables with `RESTART IDENTITY CASCADE`.
+- `quartz db seed [--file <path>]` runs a SQL seed script transactionally.
+
+All destructive commands require interactive confirmation unless `--force` (`-f`) is passed (Prisma style). On `db drop` and `db reset`, `--force` also terminates active PostgreSQL sessions via `WITH (FORCE)`.
 
 ## Introspect an existing database
 
-Run `quartz introspect` to generate a Quartz schema from the current PostgreSQL database and print it to stdout, or `quartz introspect --write` to write `quartz/schema.quartz` directly.
+Run `quartz introspect` to generate a Quartz schema from the current PostgreSQL database and print it to stdout, or `quartz introspect --write` to write the configured schema file directly.
 
-## Apply and deploy
+## Apply, rollback, verify, and resolve
 
-`quartz migrate status` shows pending and applied migrations. `quartz migrate apply` applies pending files to an existing database in numeric order. Use `quartz init` when the database also needs to be created.
+`quartz migrate status` shows pending and applied migrations. `quartz migrate apply` applies pending files to an existing database in numeric order. `quartz migrate verify [--offline]` checks local structure and database checksums.
 
-An application run takes a PostgreSQL advisory lock, verifies the applied history against the local files, and applies the pending batch in one transaction together with its history records. Use transactional PostgreSQL statements and let Quartz manage the transaction. Migrations require PostgreSQL's PL/pgSQL language, which is enabled by default. A failed batch can be fixed and retried. After applying a migration, keep its directory and SQL unchanged. Line endings are normalized to LF for checksums and execution.
+An application run acquires a PostgreSQL session advisory lock, verifies the applied history against local files, and executes each pending migration in its own transaction together with its history record. Running one transaction per migration ensures committed DDL (such as `ALTER TYPE ... ADD VALUE`) is visible to subsequent migrations. For statements that PostgreSQL forbids inside transactions (like `CREATE INDEX CONCURRENTLY`), add `-- quartz:no-transaction` at the top of `migration.sql`.
 
-To reverse a released change, write a new forward migration that restores the desired state. Back up data before deploying changes that remove or rewrite it.
+To roll back applied migrations that include a `down.sql` file, run `quartz migrate down [--steps N] [--force]`. For released production changes, forward migrations remain the safest default.
+
+To reconcile manual database interventions with `quartz_meta.migrations`, use `quartz migrate resolve --applied <name>` or `quartz migrate resolve --unapply <name>`.
 
 ## Adopt a pre-0.1.0 database
 
-If trustworthy records confirm that the original `0_init` SQL already ran, `quartz migrate baseline` records it without rerunning it. This is especially important when the saved migration contains inserts or other statements that cannot run twice. Review the target database and saved SQL first, then use `quartz migrate status` and continue with the normal workflow.
+If trustworthy records confirm that the original `0_init` SQL already ran, `quartz migrate baseline` records it without rerunning it. Review the target database and saved SQL first, then use `quartz migrate status` and continue with the normal workflow. See [Troubleshooting](troubleshooting.md) for common edge cases.

@@ -1,16 +1,24 @@
 const vscode = require('vscode');
 
+const COMMANDS = [
+  ['validate', ['validate'], 'Validate Workspace'],
+  ['fmt', ['fmt'], 'Format Schema'],
+  ['generate', ['generate'], 'Generate Go Client'],
+  ['doctor', ['doctor'], 'Run Diagnostics (Doctor)'],
+  ['migrateStatus', ['migrate', 'status'], 'Migration Status'],
+  ['migrateApply', ['migrate', 'apply'], 'Apply Pending Migrations'],
+  ['migrateDiff', ['migrate', 'diff'], 'Show Schema Drift (Diff)'],
+  ['panel', ['panel'], 'Open Database Panel'],
+];
+
 function activate(context) {
-  for (const [command, label] of [
-    ['validate', 'Validate Workspace'],
-    ['generate', 'Generate Go Client'],
-  ]) {
-    const subscription = vscode.commands.registerCommand(`quartz.${command}`, () => run(command, label));
+  for (const [id, args, label] of COMMANDS) {
+    const subscription = vscode.commands.registerCommand(`quartz.${id}`, () => run(id, args, label));
     context.subscriptions.push(subscription);
   }
 }
 
-async function run(command, label) {
+async function run(command, args, label) {
   if (!vscode.workspace.isTrusted) {
     vscode.window.showWarningMessage('Trust this workspace to run the Quartz CLI.');
     return;
@@ -33,7 +41,7 @@ async function run(command, label) {
     folder,
     label,
     'Quartz',
-    new vscode.ProcessExecution('quartz', [command], { cwd: root.fsPath }),
+    new vscode.ProcessExecution('quartz', args, { cwd: root.fsPath }),
     matchers,
   );
   await vscode.tasks.executeTask(task);

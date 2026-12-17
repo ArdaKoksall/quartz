@@ -48,5 +48,26 @@
     "prefix": "databaseUrl",
     "body": ["databaseUrl: env(\"${1:DATABASE_URL}\")"],
     "description": "Read the PostgreSQL URL from the environment"
+  },
+  "Workspace Config": {
+    "prefix": "config",
+    "body": [
+      "databaseUrl: env(\"${1:DATABASE_URL}\")",
+      "schema: \"${2:quartz/schema.quartz}\"",
+      "migrations: \"${3:quartz/migrations}\"",
+      "output: \"${4:quartzgen/client.go}\"",
+      "seed: \"${5:quartz/seed.sql}\""
+    ],
+    "description": "Full config.quartz workspace configuration"
+  },
+  "Timestamp field": {
+    "prefix": "createdAt",
+    "body": ["DateTime ${1:createdAt}: @default(now())"],
+    "description": "Add a DateTime field defaulting to now()"
+  },
+  "UUID primary key": {
+    "prefix": "uuid",
+    "body": ["UUID ${1:id}: @id @default(uuid())"],
+    "description": "Add a UUID primary key defaulting to gen_random_uuid()"
   }
 }

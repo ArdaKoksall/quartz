@@ -52,13 +52,22 @@ async function loadExtension(trusted) {
 
 test('commands use the closest workspace configuration and run the Quartz executable', async () => {
   const { commands, tasks } = await loadExtension(true);
-  for (const command of ['validate', 'generate']) {
+  for (const command of ['validate', 'fmt', 'generate', 'doctor', 'migrateStatus', 'migrateApply', 'migrateDiff', 'panel']) {
     await commands.get(`quartz.${command}`)();
   }
-  assert.equal(tasks.length, 2);
+  assert.equal(tasks.length, 8);
   assert.equal(tasks[0].execution.executable, 'quartz');
   assert.equal(tasks[0].execution.options.cwd, '/repo/example');
-  assert.deepEqual(tasks.flatMap(task => [...task.execution.args]), ['validate', 'generate']);
+  assert.deepEqual(tasks.map(task => [...task.execution.args]), [
+    ['validate'],
+    ['fmt'],
+    ['generate'],
+    ['doctor'],
+    ['migrate', 'status'],
+    ['migrate', 'apply'],
+    ['migrate', 'diff'],
+    ['panel'],
+  ]);
 });
 
 test('commands do not run the CLI in an untrusted workspace', async () => {

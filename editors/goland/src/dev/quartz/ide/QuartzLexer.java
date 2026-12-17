@@ -107,6 +107,18 @@ final class QuartzLexer extends LexerBase {
                 tokenEnd++;
             }
         }
+        if (tokenEnd < bufferEnd && (buffer.charAt(tokenEnd) == 'e' || buffer.charAt(tokenEnd) == 'E')) {
+            int exp = tokenEnd + 1;
+            if (exp < bufferEnd && (buffer.charAt(exp) == '+' || buffer.charAt(exp) == '-')) {
+                exp++;
+            }
+            if (exp < bufferEnd && isAsciiDigit(buffer.charAt(exp))) {
+                tokenEnd = exp + 1;
+                while (tokenEnd < bufferEnd && isAsciiDigit(buffer.charAt(tokenEnd))) {
+                    tokenEnd++;
+                }
+            }
+        }
         return NUMBER;
     }
 
@@ -128,7 +140,7 @@ final class QuartzLexer extends LexerBase {
             case "Int", "BigInt", "String", "Boolean", "Float", "Decimal", "DateTime", "UUID", "Bytes", "Json" -> TYPE;
             case "true", "false", "null", "Cascade", "SetNull", "Restrict", "NoAction" -> KEYWORD_LITERAL;
             case "env", "autoinc", "now", "uuid" -> followedBy('(') ? FUNCTION : IDENTIFIER;
-            case "databaseUrl", "createdAt", "name", "createdBy", "onDelete", "onUpdate" -> followedBy(':') ? PROPERTY : IDENTIFIER;
+            case "databaseUrl", "schema", "migrations", "output", "seed", "createdAt", "name", "createdBy", "onDelete", "onUpdate" -> followedBy(':') ? PROPERTY : IDENTIFIER;
             default -> IDENTIFIER;
         };
     }

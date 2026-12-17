@@ -21,6 +21,14 @@
         <label class="search sidebar-search"><i aria-hidden="true"></i><input id="table-search" type="search" placeholder="Find a table…" aria-label="Find a table"></label>
         <nav id="relations" class="relations" aria-label="Tables and views" aria-live="polite"></nav>
         <div class="sidebar-footer-nav">
+          <button id="query-nav" class="table-link" type="button" aria-current="false">
+            <span class="nav-glyph" aria-hidden="true">⌘</span>
+            <span>SQL Query</span>
+          </button>
+          <button id="schema-nav" class="table-link" type="button" aria-current="false">
+            <span class="nav-glyph" aria-hidden="true">◇</span>
+            <span>Schema &amp; Enums</span>
+          </button>
           <button id="migrations-nav" class="table-link migrations-link" type="button" aria-current="false">
             <span class="nav-glyph" aria-hidden="true">⏱</span>
             <span>Migrations</span>
@@ -61,8 +69,8 @@
             <div class="toolbar-right">
               <label id="record-search" class="search record-search"><i aria-hidden="true"></i><input id="row-search" type="search" placeholder="Search records…" aria-label="Search records"></label>
               <div id="export-controls" class="export-controls">
-                <button id="export-csv" class="button" type="button" title="Export current page as CSV">CSV</button>
-                <button id="export-json" class="button" type="button" title="Export current page as JSON">JSON</button>
+                <button id="export-csv" class="button" type="button" title="Export matching rows as CSV">CSV</button>
+                <button id="export-json" class="button" type="button" title="Export matching rows as JSON">JSON</button>
               </div>
             </div>
           </div>
@@ -78,6 +86,23 @@
         </section>
         <section id="migrations-panel" class="browser" aria-label="Migration history" hidden>
           <div id="migrations-data" class="data" aria-busy="false"></div>
+        </section>
+        <section id="schema-panel" class="browser" aria-label="Schema and enums" hidden>
+          <div id="schema-data" class="data" aria-busy="false"></div>
+        </section>
+        <section id="query-panel" class="browser" aria-label="Read-only SQL query runner" hidden>
+          <div class="query-editor">
+            <textarea id="sql-input" class="sql-textarea" rows="5" spellcheck="false" placeholder="SELECT * FROM &quot;User&quot; LIMIT 25;" aria-label="Read-only SQL query"></textarea>
+            <div class="query-bar">
+              <span id="query-meta" class="range">Read-only transaction · Ctrl/Cmd+Enter to run · max 500 rows</span>
+              <div class="export-controls">
+                <button id="query-export-csv" class="button" type="button" disabled>CSV</button>
+                <button id="query-export-json" class="button" type="button" disabled>JSON</button>
+                <button id="run-query" class="button primary" type="button">Run query</button>
+              </div>
+            </div>
+          </div>
+          <div id="query-results" class="data" aria-busy="false"></div>
         </section>
         <section id="message" class="placeholder" aria-live="polite"></section>
       </main>

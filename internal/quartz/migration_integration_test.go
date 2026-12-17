@@ -546,10 +546,20 @@ func TestLiveConstraintsAndErrors(t *testing.T) {
 	}
 }
 `)
-	cmd := exec.Command("go", "test", "./quartzgen")
+	cmd := exec.Command(testGoBinary(), "test", "./quartzgen")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("live constraint client test failed: %v\n%s", err, output)
 	}
+}
+
+func testGoBinary() string {
+	if goBin, err := exec.LookPath("go"); err == nil {
+		return goBin
+	}
+	if envGo := os.Getenv("QUARTZ_TEST_GO"); envGo != "" {
+		return envGo
+	}
+	return "go"
 }
 
 func TestPostgresLegacyBaseline(t *testing.T) {
@@ -643,7 +653,7 @@ func runGeneratedClientTest(t *testing.T, repo string) {
 		}
 		writeTestFile(t, target, string(body))
 	}
-	if output, err := exec.CommandContext(t.Context(), "go", "test", "./quartzgen").CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), testGoBinary(), "test", "./quartzgen").CombinedOutput(); err != nil {
 		t.Fatalf("generated client test: %v\n%s", err, output)
 	}
 }
@@ -804,7 +814,7 @@ func TestRichGeneratedClient(t *testing.T) {
 }
 `
 	writeTestFile(t, filepath.Join("quartzgen", "client_test.go"), testSource)
-	if output, err := exec.CommandContext(t.Context(), "go", "test", "-v", "./quartzgen").CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(t.Context(), testGoBinary(), "test", "-v", "./quartzgen").CombinedOutput(); err != nil {
 		t.Fatalf("rich generated client test: %v\n%s", err, output)
 	}
 }

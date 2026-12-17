@@ -175,6 +175,14 @@ h1 { margin: 0; font-size: clamp(26px, 4vw, 37px); font-weight: 730; line-height
 .button.primary { color: #fff; background: #673caf; border-color: #673caf; }
 .button.primary:hover:enabled { color: #fff; background: #563092; border-color: #563092; }
 
+.query-editor { padding: 14px 15px; border-bottom: 1px solid var(--line); background: var(--surface-head); display: flex; flex-direction: column; gap: 10px; }
+.sql-textarea { width: 100%; min-height: 104px; resize: vertical; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font: 12.5px/1.55 var(--mono); }
+.sql-textarea:focus { outline: 2px solid #a87bef; outline-offset: 1px; }
+.query-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.enum-pill-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.enum-pill { font: 11px var(--mono); padding: 3px 7px; border-radius: 6px; background: var(--pill-bg); color: var(--pill-ink); }
+.fk-arrow { color: var(--muted); padding: 0 6px; }
+
 @media (max-width: 850px) {
   .app { grid-template-columns: 208px minmax(0, 1fr); }
   .workspace, .topbar { padding-inline: 20px; }

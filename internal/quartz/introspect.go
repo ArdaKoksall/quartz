@@ -2,12 +2,14 @@ package quartz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -65,6 +67,24 @@ WHERE n.nspname = pg_catalog.current_schema() AND c.relkind IN ('r', 'p')
 ORDER BY c.relname, a.attnum
 `
 
+const introspectCompositePKsSQL = `
+SELECT c.relname::text,
+       ARRAY(SELECT a.attname::text
+             FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+             WHERE k.ord <= i.indnkeyatts
+             ORDER BY k.ord)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_index i ON i.indrelid = c.oid
+WHERE n.nspname = pg_catalog.current_schema()
+  AND c.relkind IN ('r', 'p')
+  AND i.indisvalid
+  AND i.indisprimary
+  AND i.indnkeyatts > 1
+ORDER BY c.relname
+`
+
 const introspectIndexesSQL = `
 SELECT c.relname::text,
        i.indisunique,
@@ -98,6 +118,24 @@ WHERE n.nspname = pg_catalog.current_schema()
 ORDER BY c.relname, con.conname
 `
 
+func isValidQuartzIdent(name string) bool {
+	if name == "" || len(name) > 63 {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsLetter(r) && r != '_' {
+				return false
+			}
+		} else {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Introspect reads the current PostgreSQL schema and produces a Quartz schema definition.
 func Introspect(ctx context.Context) (IntrospectResult, error) {
 	conn, err := Connect(ctx)
@@ -120,6 +158,14 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 			if err := enumRows.Scan(&e.name, &e.values); err != nil {
 				enumRows.Close()
 				return err
+			}
+			if !isValidQuartzIdent(e.name) {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("enum %q is not a valid Quartz identifier and will require manual editing", e.name))
+			}
+			for _, v := range e.values {
+				if !isValidQuartzIdent(v) {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("enum %s value %q is not a valid Quartz identifier and will require manual editing", e.name, v))
+				}
 			}
 			doc.enums = append(doc.enums, e)
 			enumSet[e.name] = e
@@ -147,12 +193,18 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 			}
 			t, ok := tableMap[tableName]
 			if !ok {
+				if !isValidQuartzIdent(tableName) {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("table %q is not a valid Quartz identifier and will require manual editing", tableName))
+				}
 				t = &table{name: tableName}
 				tableMap[tableName] = t
 				tableOrder = append(tableOrder, tableName)
 			}
 			if colName == "" {
 				continue
+			}
+			if !isValidQuartzIdent(colName) {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s.%s is not a valid Quartz identifier and will require manual editing", tableName, colName))
 			}
 			col, warnings := introspectColumn(tableName, colName, f, enumSet)
 			result.Warnings = append(result.Warnings, warnings...)
@@ -163,6 +215,29 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 			return err
 		}
 		rows.Close()
+
+		// Detect composite primary keys (Quartz currently supports single-column @id; map composite PKs as @@unique with warning).
+		cpkRows, err := tx.Query(ctx, introspectCompositePKsSQL)
+		if err != nil {
+			return err
+		}
+		for cpkRows.Next() {
+			var tableName string
+			var cols []string
+			if err := cpkRows.Scan(&tableName, &cols); err != nil {
+				cpkRows.Close()
+				return err
+			}
+			if t, ok := tableMap[tableName]; ok && len(cols) > 1 {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s has a composite primary key (%s), which Quartz mapped to @@unique(%s)", tableName, strings.Join(cols, ", "), strings.Join(cols, ", ")))
+				t.indexes = append(t.indexes, tableIndex{columns: cols, unique: true})
+			}
+		}
+		if err := cpkRows.Err(); err != nil {
+			cpkRows.Close()
+			return err
+		}
+		cpkRows.Close()
 
 		idxRows, err := tx.Query(ctx, introspectIndexesSQL)
 		if err != nil {
@@ -252,8 +327,23 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 		}
 		chkRows.Close()
 
+		// Validate all introspected foreign keys against resolved target tables/columns
+		// so introspect never emits an @references that Quartz cannot parse.
 		for _, name := range tableOrder {
-			doc.tables = append(doc.tables, *tableMap[name])
+			t := tableMap[name]
+			for i := range t.columns {
+				col := &t.columns[i]
+				if col.reference == nil {
+					continue
+				}
+				target, ok := tableMap[col.reference.table]
+				if !ok || !target.validReference(*col) {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("%s.%s foreign key to %s.%s was omitted (target must be a local @id or @unique column of matching Quartz type)",
+						t.name, col.name, col.reference.table, col.reference.field))
+					col.reference = nil
+				}
+			}
+			doc.tables = append(doc.tables, *t)
 		}
 		result.Schema = formatSchemaDoc(doc)
 		return nil
@@ -261,20 +351,23 @@ func Introspect(ctx context.Context) (IntrospectResult, error) {
 	return result, err
 }
 
-// WriteIntrospectedSchema writes an introspected schema to quartz/schema.quartz.
+// WriteIntrospectedSchema writes an introspected schema to the configured schema path.
 func WriteIntrospectedSchema(content string) error {
-	if err := os.MkdirAll(filepath.Dir(schemaPath), 0755); err != nil {
+	path := workspacePaths().SchemaPath
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(schemaPath, []byte(content), 0644)
+	return os.WriteFile(path, []byte(content), 0644)
 }
 
 func introspectColumn(tableName, colName string, f databaseField, enums map[string]enumDef) (column, []string) {
 	var warnings []string
 	typ, ok := mapPGTypeToQuartz(f, enums)
+	fallbackType := false
 	if !ok {
 		warnings = append(warnings, fmt.Sprintf("%s.%s has unsupported PostgreSQL type %q; mapped to String", tableName, colName, f.sqlType))
 		typ = fieldTypes["String"]
+		fallbackType = true
 	}
 	col := column{
 		name:       colName,
@@ -288,10 +381,14 @@ func introspectColumn(tableName, colName string, f databaseField, enums map[stri
 			col.autoInc = true
 		}
 	} else if f.defaultExpr != "" {
-		if def, ok := mapPGDefaultToQuartz(f.defaultExpr, typ, enums); ok {
-			col.defaultVal = def
-		} else if strings.HasPrefix(f.defaultExpr, "nextval(") && (typ.name == "Int" || typ.name == "BigInt") && !col.nullable {
-			col.autoInc = true
+		if !fallbackType {
+			if def, ok := mapPGDefaultToQuartz(f.defaultExpr, typ, enums); ok {
+				col.defaultVal = def
+			} else if strings.HasPrefix(f.defaultExpr, "nextval(") && (typ.name == "Int" || typ.name == "BigInt") && !col.nullable {
+				col.autoInc = true
+			} else {
+				warnings = append(warnings, fmt.Sprintf("%s.%s default %q could not be mapped to a Quartz @default", tableName, colName, f.defaultExpr))
+			}
 		} else {
 			warnings = append(warnings, fmt.Sprintf("%s.%s default %q could not be mapped to a Quartz @default", tableName, colName, f.defaultExpr))
 		}
@@ -302,6 +399,9 @@ func introspectColumn(tableName, colName string, f databaseField, enums map[stri
 			col.reference = ref
 		} else {
 			warnings = append(warnings, fmt.Sprintf("%s.%s foreign key %q references another schema and was omitted", tableName, colName, f.references[0]))
+		}
+		if len(f.references) > 1 {
+			warnings = append(warnings, fmt.Sprintf("%s.%s has %d foreign keys; only the first (%s) was mapped", tableName, colName, len(f.references), f.references[0]))
 		}
 	}
 	return col, warnings
@@ -354,26 +454,54 @@ func mapPGDefaultToQuartz(expr string, typ fieldType, enums map[string]enumDef) 
 		if trimmed == "gen_random_uuid()" {
 			return &defaultExpr{kind: defaultUUID}, true
 		}
+		if strings.HasPrefix(stripPGTypeCast(stripOuterParens(trimmed)), "'") {
+			val := normalizePGStringDefault(trimmed)
+			if isValidUUID(val) {
+				return &defaultExpr{kind: defaultString, value: val}, true
+			}
+		}
 	case "Boolean":
 		if trimmed == "true" || trimmed == "false" {
 			return &defaultExpr{kind: defaultBool, value: trimmed}, true
 		}
 	case "Int", "BigInt":
 		norm := normalizePGNumericDefault(trimmed)
-		if _, err := strconv.ParseInt(norm, 10, 64); err == nil {
-			return &defaultExpr{kind: defaultInt, value: norm}, true
+		if isStrictSQLInt(norm) {
+			if typ.name == "Int" {
+				if _, err := strconv.ParseInt(norm, 10, 32); err == nil {
+					return &defaultExpr{kind: defaultInt, value: norm}, true
+				}
+			} else {
+				if _, err := strconv.ParseInt(norm, 10, 64); err == nil {
+					return &defaultExpr{kind: defaultInt, value: norm}, true
+				}
+			}
 		}
 	case "Float", "Decimal":
 		norm := normalizePGNumericDefault(trimmed)
-		if _, err := strconv.ParseInt(norm, 10, 64); err == nil {
-			return &defaultExpr{kind: defaultInt, value: norm}, true
+		if isStrictSQLInt(norm) {
+			if _, err := strconv.ParseInt(norm, 10, 64); err == nil {
+				return &defaultExpr{kind: defaultInt, value: norm}, true
+			}
 		}
-		if _, err := strconv.ParseFloat(norm, 64); err == nil {
-			return &defaultExpr{kind: defaultFloat, value: norm}, true
+		if isStrictSQLNumber(norm) {
+			if typ.name == "Decimal" {
+				return &defaultExpr{kind: defaultString, value: norm}, true
+			}
+			if _, err := strconv.ParseFloat(norm, 64); err == nil {
+				return &defaultExpr{kind: defaultFloat, value: norm}, true
+			}
 		}
-	case "String", "Json":
-		if strings.HasPrefix(stripPGTypeCast(trimmed), "'") {
+	case "String":
+		if strings.HasPrefix(stripPGTypeCast(stripOuterParens(trimmed)), "'") {
 			return &defaultExpr{kind: defaultString, value: normalizePGStringDefault(trimmed)}, true
+		}
+	case "Json":
+		if strings.HasPrefix(stripPGTypeCast(stripOuterParens(trimmed)), "'") {
+			val := normalizePGStringDefault(trimmed)
+			if json.Valid([]byte(val)) {
+				return &defaultExpr{kind: defaultString, value: val}, true
+			}
 		}
 	default:
 		if typ.isEnum {

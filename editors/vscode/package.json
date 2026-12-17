@@ -2,7 +2,7 @@
   "name": "quartz-schema",
   "displayName": "Quartz Schema",
   "description": "Quartz schema, configuration, migration highlighting, and Go client tools.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "ardakoksall",
   "license": "MIT",
   "repository": {
@@ -39,12 +39,24 @@
     ],
     "commands": [
       { "command": "quartz.validate", "category": "Quartz", "title": "Validate Workspace" },
-      { "command": "quartz.generate", "category": "Quartz", "title": "Generate Go Client" }
+      { "command": "quartz.fmt", "category": "Quartz", "title": "Format Schema" },
+      { "command": "quartz.generate", "category": "Quartz", "title": "Generate Go Client" },
+      { "command": "quartz.doctor", "category": "Quartz", "title": "Run Diagnostics (Doctor)" },
+      { "command": "quartz.migrateStatus", "category": "Quartz", "title": "Migration Status" },
+      { "command": "quartz.migrateApply", "category": "Quartz", "title": "Apply Pending Migrations" },
+      { "command": "quartz.migrateDiff", "category": "Quartz", "title": "Show Schema Drift (Diff)" },
+      { "command": "quartz.panel", "category": "Quartz", "title": "Open Database Panel" }
     ],
     "menus": {
       "commandPalette": [
         { "command": "quartz.validate", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
-        { "command": "quartz.generate", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" }
+        { "command": "quartz.fmt", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.generate", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.doctor", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.migrateStatus", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.migrateApply", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.migrateDiff", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" },
+        { "command": "quartz.panel", "when": "isWorkspaceTrusted && workspaceFolderCount > 0" }
       ]
     },
     "problemMatchers": [
@@ -53,7 +65,7 @@
         "owner": "quartz",
         "fileLocation": ["relative", "${workspaceFolder}"],
         "pattern": {
-          "regexp": "^quartz (?:validate|generate): (.+):(\\d+):(\\d+): (.+)$",
+          "regexp": "^quartz (?:validate|generate|fmt|init|doctor|db [a-z]+|migrate [a-z]+): (.+):(\\d+):(\\d+): (.+)$",
           "file": 1,
           "line": 2,
           "column": 3,

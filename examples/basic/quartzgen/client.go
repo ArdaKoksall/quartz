@@ -20,19 +20,53 @@ type DB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// TxStarter is implemented by *pgx.Conn and *pgxpool.Pool.
+type TxStarter interface {
+	Begin(context.Context) (pgx.Tx, error)
+}
+
 type Client struct {
+	db   DB
 	User UserQueries
 }
 
 func New(db DB) *Client {
 	return &Client{
+		db:   db,
 		User: UserQueries{db: db},
 	}
+}
+
+// DB returns the underlying pgx query interface bound to this client.
+func (c *Client) DB() DB {
+	return c.db
 }
 
 // WithTx returns a new Client bound to the given transaction or connection.
 func (c *Client) WithTx(db DB) *Client {
 	return New(db)
+}
+
+// Transaction runs fn inside a PostgreSQL transaction, committing on nil error
+// and rolling back on error or panic.
+func Transaction(ctx context.Context, db TxStarter, fn func(*Client) error) (err error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			_ = tx.Rollback(context.Background())
+			panic(r)
+		}
+		if err != nil {
+			_ = tx.Rollback(context.Background())
+		}
+	}()
+	if err = fn(New(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ErrorCode classifies Quartz validation and database errors.
@@ -168,6 +202,13 @@ func sortDirectionSQL(dir SortOrder) (string, error) {
 	}
 }
 
+func escapeLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
 func listRows[T any](ctx context.Context, db DB, table, sql string, args []any, limit, offset int, scan func(pgx.Row) (T, error)) ([]T, error) {
 	if limit < 0 || limit > 1000 || offset < 0 {
 		return nil, &Error{Code: CodeInvalidInput, Table: table, Message: "list requires a limit between 0 and 1000 and a nonnegative offset"}
@@ -225,6 +266,11 @@ func (q UserQueries) CreateOne(ctx context.Context, data UserCreate) (User, erro
 }
 
 func (q UserQueries) CreateMany(ctx context.Context, items []UserCreate) ([]User, error) {
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	results := make([]User, 0, len(items))
 	for _, item := range items {
 		created, err := q.CreateOne(ctx, item)
@@ -236,9 +282,45 @@ func (q UserQueries) CreateMany(ctx context.Context, items []UserCreate) ([]User
 	return results, nil
 }
 
+func (q UserQueries) CreateManySkipDuplicates(ctx context.Context, items []UserCreate) ([]User, error) {
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	results := make([]User, 0, len(items))
+	for _, data := range items {
+		sql := "INSERT INTO \"User\""
+		var columns, placeholders []string
+		var args []any
+		if data.ID != nil {
+			columns = append(columns, "\"id\"")
+			placeholders = append(placeholders, bind(&args, *data.ID))
+		}
+		columns = append(columns, "\"email\"")
+		placeholders = append(placeholders, bind(&args, data.Email))
+		if len(columns) == 0 {
+			sql += " DEFAULT VALUES"
+		} else {
+			sql += " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
+		}
+		created, err := scanUser(q.db.QueryRow(ctx, sql+" ON CONFLICT DO NOTHING RETURNING \"id\", \"email\"", args...))
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return results, err
+		}
+		results = append(results, created)
+	}
+	return results, nil
+}
+
 type UserFilter struct {
 	ID    *int32
 	Email *string
+
+	conds []UserCondition
 }
 
 type UserField string
@@ -259,12 +341,189 @@ func (f UserField) sqlColumn() (string, error) {
 	}
 }
 
+// UserCondition builds typed comparison and boolean filter clauses for User.
+type UserCondition struct {
+	build func(*[]any) (string, error)
+}
+
+func UserWhere(conds ...UserCondition) UserFilter {
+	return UserFilter{conds: conds}
+}
+
+func UserAnd(conds ...UserCondition) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		var parts []string
+		for _, c := range conds {
+			if c.build == nil {
+				continue
+			}
+			expr, err := c.build(args)
+			if err != nil {
+				return "", err
+			}
+			if expr != "" {
+				parts = append(parts, "("+expr+")")
+			}
+		}
+		if len(parts) == 0 {
+			return "TRUE", nil
+		}
+		return strings.Join(parts, " AND "), nil
+	}}
+}
+
+func UserOr(conds ...UserCondition) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		var parts []string
+		for _, c := range conds {
+			if c.build == nil {
+				continue
+			}
+			expr, err := c.build(args)
+			if err != nil {
+				return "", err
+			}
+			if expr != "" {
+				parts = append(parts, "("+expr+")")
+			}
+		}
+		if len(parts) == 0 {
+			return "FALSE", nil
+		}
+		return strings.Join(parts, " OR "), nil
+	}}
+}
+
+func UserNot(cond UserCondition) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		if cond.build == nil {
+			return "", &Error{Code: CodeInvalidInput, Table: "User", Message: "empty NOT condition"}
+		}
+		expr, err := cond.build(args)
+		if err != nil {
+			return "", err
+		}
+		return "NOT (" + expr + ")", nil
+	}}
+}
+
+func (f UserField) cmp(op string, value any) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " " + op + " " + bind(args, value), nil
+	}}
+}
+
+func (f UserField) Eq(value any) UserCondition  { return f.cmp("=", value) }
+func (f UserField) Neq(value any) UserCondition { return f.cmp("<>", value) }
+func (f UserField) Gt(value any) UserCondition  { return f.cmp(">", value) }
+func (f UserField) Gte(value any) UserCondition { return f.cmp(">=", value) }
+func (f UserField) Lt(value any) UserCondition  { return f.cmp("<", value) }
+func (f UserField) Lte(value any) UserCondition { return f.cmp("<=", value) }
+
+func (f UserField) In(values ...any) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		if len(values) == 0 {
+			return "FALSE", nil
+		}
+		placeholders := make([]string, len(values))
+		for i, v := range values {
+			placeholders[i] = bind(args, v)
+		}
+		return col + " IN (" + strings.Join(placeholders, ", ") + ")", nil
+	}}
+}
+
+func (f UserField) NotIn(values ...any) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		if len(values) == 0 {
+			return "TRUE", nil
+		}
+		placeholders := make([]string, len(values))
+		for i, v := range values {
+			placeholders[i] = bind(args, v)
+		}
+		return col + " NOT IN (" + strings.Join(placeholders, ", ") + ")", nil
+	}}
+}
+
+func (f UserField) Contains(substr string) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " LIKE " + bind(args, "%"+escapeLike(substr)+"%") + ` ESCAPE '\'`, nil
+	}}
+}
+
+func (f UserField) IContains(substr string) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " ILIKE " + bind(args, "%"+escapeLike(substr)+"%") + ` ESCAPE '\'`, nil
+	}}
+}
+
+func (f UserField) StartsWith(prefix string) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " LIKE " + bind(args, escapeLike(prefix)+"%") + ` ESCAPE '\'`, nil
+	}}
+}
+
+func (f UserField) EndsWith(suffix string) UserCondition {
+	return UserCondition{build: func(args *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " LIKE " + bind(args, "%"+escapeLike(suffix)) + ` ESCAPE '\'`, nil
+	}}
+}
+
+func (f UserField) IsNull() UserCondition {
+	return UserCondition{build: func(_ *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " IS NULL", nil
+	}}
+}
+
+func (f UserField) IsNotNull() UserCondition {
+	return UserCondition{build: func(_ *[]any) (string, error) {
+		col, err := f.sqlColumn()
+		if err != nil {
+			return "", err
+		}
+		return col + " IS NOT NULL", nil
+	}}
+}
+
 type UserOrderBy struct {
 	Field     UserField
 	Direction SortOrder
 }
 
-func whereUser(where UserFilter, args *[]any) string {
+func whereUser(where UserFilter, args *[]any) (string, error) {
 	var filters []string
 	if filter := where.ID; filter != nil {
 		filters = append(filters, "\"id\" = "+bind(args, *filter))
@@ -272,10 +531,22 @@ func whereUser(where UserFilter, args *[]any) string {
 	if filter := where.Email; filter != nil {
 		filters = append(filters, "\"email\" = "+bind(args, *filter))
 	}
-	if len(filters) == 0 {
-		return ""
+	for _, cond := range where.conds {
+		if cond.build == nil {
+			continue
+		}
+		expr, err := cond.build(args)
+		if err != nil {
+			return "", err
+		}
+		if expr != "" {
+			filters = append(filters, "("+expr+")")
+		}
 	}
-	return " WHERE " + strings.Join(filters, " AND ")
+	if len(filters) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(filters, " AND "), nil
 }
 
 func orderByUser(clauses []UserOrderBy) (string, error) {
@@ -307,7 +578,11 @@ type UserFindMany struct {
 func (q UserQueries) FindMany(ctx context.Context, options UserFindMany) ([]User, error) {
 	sql := "SELECT \"id\", \"email\" FROM \"User\""
 	var args []any
-	sql += whereUser(options.Where, &args)
+	whereSQL, err := whereUser(options.Where, &args)
+	if err != nil {
+		return nil, err
+	}
+	sql += whereSQL
 	orderSQL, err := orderByUser(options.OrderBy)
 	if err != nil {
 		return nil, err
@@ -322,7 +597,11 @@ func (q UserQueries) FindFirst(ctx context.Context, options UserFindMany) (User,
 	}
 	sql := "SELECT \"id\", \"email\" FROM \"User\""
 	var args []any
-	sql += whereUser(options.Where, &args)
+	whereSQL, err := whereUser(options.Where, &args)
+	if err != nil {
+		return User{}, err
+	}
+	sql += whereSQL
 	orderSQL, err := orderByUser(options.OrderBy)
 	if err != nil {
 		return User{}, err
@@ -335,9 +614,15 @@ func (q UserQueries) FindFirst(ctx context.Context, options UserFindMany) (User,
 func (q UserQueries) Count(ctx context.Context, where UserFilter) (int64, error) {
 	sql := "SELECT count(*) FROM \"User\""
 	var args []any
-	sql += whereUser(where, &args)
+	var err error
+	var whereSQL string
+	whereSQL, err = whereUser(where, &args)
+	if err != nil {
+		return 0, err
+	}
+	sql += whereSQL
 	var count int64
-	err := q.db.QueryRow(ctx, sql, args...).Scan(&count)
+	err = q.db.QueryRow(ctx, sql, args...).Scan(&count)
 	return count, wrapError("User", err)
 }
 
@@ -370,7 +655,11 @@ func (q UserQueries) UpdateMany(ctx context.Context, where UserFilter, data User
 	if len(fields) == 0 {
 		return 0, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires at least one field"}
 	}
-	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + whereUser(where, &args)
+	whereSQL, err := whereUser(where, &args)
+	if err != nil {
+		return 0, err
+	}
+	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + whereSQL
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, wrapError("User", err)
@@ -381,7 +670,11 @@ func (q UserQueries) UpdateMany(ctx context.Context, where UserFilter, data User
 func (q UserQueries) DeleteMany(ctx context.Context, where UserFilter) (int64, error) {
 	sql := "DELETE FROM \"User\""
 	var args []any
-	sql += whereUser(where, &args)
+	whereSQL, err := whereUser(where, &args)
+	if err != nil {
+		return 0, err
+	}
+	sql += whereSQL
 	tag, err := q.db.Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, wrapError("User", err)
@@ -390,62 +683,70 @@ func (q UserQueries) DeleteMany(ctx context.Context, where UserFilter) (int64, e
 }
 
 type UserKey struct {
-	column string
+	columns []string
 }
 
-var UserKeyID = UserKey{column: "\"id\""}
+var UserKeyID = UserKey{columns: []string{"\"id\""}}
 
-var UserKeyEmail = UserKey{column: "\"email\""}
+var UserKeyEmail = UserKey{columns: []string{"\"email\""}}
 
 type UserWhereUnique struct {
-	column string
-	value  any
+	columns []string
+	values  []any
+}
+
+func (w UserWhereUnique) clause() string {
+	parts := make([]string, len(w.columns))
+	for i, col := range w.columns {
+		parts[i] = col + " = $" + strconv.Itoa(i+1)
+	}
+	return strings.Join(parts, " AND ")
 }
 
 func UserByID(value int32) UserWhereUnique {
-	return UserWhereUnique{column: "\"id\"", value: value}
+	return UserWhereUnique{columns: []string{"\"id\""}, values: []any{value}}
 }
 
 func UserByEmail(value string) UserWhereUnique {
-	return UserWhereUnique{column: "\"email\"", value: value}
+	return UserWhereUnique{columns: []string{"\"email\""}, values: []any{value}}
 }
 
 func (q UserQueries) FindOne(ctx context.Context, where UserWhereUnique) (User, error) {
-	if where.column == "" {
+	if len(where.columns) == 0 || len(where.columns) != len(where.values) {
 		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "find User requires a unique selector"}
 	}
-	sql := "SELECT \"id\", \"email\" FROM \"User\" WHERE " + where.column + " = $1"
-	return scanUser(q.db.QueryRow(ctx, sql, where.value))
+	sql := "SELECT \"id\", \"email\" FROM \"User\" WHERE " + where.clause()
+	return scanUser(q.db.QueryRow(ctx, sql, where.values...))
 }
 
 func (q UserQueries) Exists(ctx context.Context, where UserWhereUnique) (bool, error) {
-	if where.column == "" {
+	if len(where.columns) == 0 || len(where.columns) != len(where.values) {
 		return false, &Error{Code: CodeInvalidInput, Table: "User", Message: "exists User requires a unique selector"}
 	}
-	sql := "SELECT EXISTS(SELECT 1 FROM \"User\" WHERE " + where.column + " = $1)"
+	sql := "SELECT EXISTS(SELECT 1 FROM \"User\" WHERE " + where.clause() + ")"
 	var exists bool
-	err := q.db.QueryRow(ctx, sql, where.value).Scan(&exists)
+	err := q.db.QueryRow(ctx, sql, where.values...).Scan(&exists)
 	return exists, wrapError("User", err)
 }
 
 func (q UserQueries) UpdateOne(ctx context.Context, where UserWhereUnique, data UserUpdate) (User, error) {
-	if where.column == "" {
+	if len(where.columns) == 0 || len(where.columns) != len(where.values) {
 		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires a unique selector"}
 	}
 	if err := data.Validate(); err != nil {
 		return User{}, err
 	}
-	args := []any{where.value}
+	args := append([]any(nil), where.values...)
 	fields := setUser(data, &args)
 	if len(fields) == 0 {
 		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "update User requires at least one field"}
 	}
-	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + " WHERE " + where.column + " = $1 RETURNING \"id\", \"email\""
+	sql := "UPDATE \"User\" SET " + strings.Join(fields, ", ") + " WHERE " + where.clause() + " RETURNING \"id\", \"email\""
 	return scanUser(q.db.QueryRow(ctx, sql, args...))
 }
 
 func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create UserCreate, update UserUpdate) (User, error) {
-	if conflict.column == "" {
+	if len(conflict.columns) == 0 {
 		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "upsert User requires a conflict key"}
 	}
 	if err := create.Validate(); err != nil {
@@ -472,16 +773,16 @@ func (q UserQueries) UpsertOne(ctx context.Context, conflict UserKey, create Use
 	} else {
 		sql += " (" + strings.Join(columns, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")"
 	}
-	sql += " ON CONFLICT (" + conflict.column + ") DO UPDATE SET " + strings.Join(updates, ", ") + " RETURNING \"id\", \"email\""
+	sql += " ON CONFLICT (" + strings.Join(conflict.columns, ", ") + ") DO UPDATE SET " + strings.Join(updates, ", ") + " RETURNING \"id\", \"email\""
 	return scanUser(q.db.QueryRow(ctx, sql, args...))
 }
 
 func (q UserQueries) DeleteOne(ctx context.Context, where UserWhereUnique) (User, error) {
-	if where.column == "" {
+	if len(where.columns) == 0 || len(where.columns) != len(where.values) {
 		return User{}, &Error{Code: CodeInvalidInput, Table: "User", Message: "delete User requires a unique selector"}
 	}
-	sql := "DELETE FROM \"User\" WHERE " + where.column + " = $1 RETURNING \"id\", \"email\""
-	return scanUser(q.db.QueryRow(ctx, sql, where.value))
+	sql := "DELETE FROM \"User\" WHERE " + where.clause() + " RETURNING \"id\", \"email\""
+	return scanUser(q.db.QueryRow(ctx, sql, where.values...))
 }
 
 func scanUser(row pgx.Row) (User, error) {

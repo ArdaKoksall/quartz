@@ -3,13 +3,18 @@ package quartz
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
 
-const migrationLock = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('quartz init'))"
+const (
+	migrationLock          = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('quartz init'))"
+	migrationSessionLock   = "SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('quartz init'))"
+	migrationSessionUnlock = "SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext('quartz init'))"
+)
 
 const createMigrationHistory = `
 CREATE SCHEMA IF NOT EXISTS quartz_meta;
@@ -39,12 +44,42 @@ func Migrate(ctx context.Context, baseline bool) error {
 	return applyMigrations(ctx, conn, migrations, baseline)
 }
 
-func applyMigrations(ctx context.Context, conn *pgx.Conn, migrations []migration, baseline bool) error {
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, migrationLock); err != nil {
-			return err
+func withMigrationSessionLock(ctx context.Context, conn *pgx.Conn, fn func() error) error {
+	if _, err := conn.Exec(ctx, migrationSessionLock); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), migrationSessionUnlock)
+	}()
+	return fn()
+}
+
+func isNoTransactionMigration(sql string) bool {
+	for _, line := range strings.Split(sql, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
 		}
-		applied, err := appliedMigrations(ctx, tx, migrations)
+		if strings.HasPrefix(trimmed, "--") {
+			directive := strings.TrimSpace(strings.TrimPrefix(trimmed, "--"))
+			if strings.EqualFold(directive, "quartz:no-transaction") {
+				return true
+			}
+			continue
+		}
+		break
+	}
+	return false
+}
+
+func applyMigrations(ctx context.Context, conn *pgx.Conn, migrations []migration, baseline bool) error {
+	return withMigrationSessionLock(ctx, conn, func() error {
+		var applied int
+		err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			var err error
+			applied, err = appliedMigrations(ctx, tx, migrations)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -55,25 +90,114 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, migrations []migration
 		if applied >= end {
 			return nil
 		}
+
+		// Ensure migration history table exists before applying pending migrations.
 		if applied == 0 {
-			if _, err := tx.Exec(ctx, createMigrationHistory); err != nil {
-				return fmt.Errorf("create Quartz migration history: %w", err)
+			if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, createMigrationHistory); err != nil {
+					return fmt.Errorf("create Quartz migration history: %w", err)
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 		}
-		for _, migration := range migrations[applied:end] {
-			if !baseline && strings.TrimSpace(migration.sql) != "" {
-				if err := executeMigration(ctx, tx, migration.sql); err != nil {
-					return fmt.Errorf("apply %s: %w", migration.name, err)
+
+		// Apply each pending migration in its own transaction so committed changes
+		// (such as ALTER TYPE ... ADD VALUE) are visible to subsequent migrations.
+		for _, m := range migrations[applied:end] {
+			if !baseline && strings.TrimSpace(m.sql) != "" && isNoTransactionMigration(m.sql) {
+				if _, err := conn.Exec(ctx, m.sql); err != nil {
+					return fmt.Errorf("apply %s: %w", m.name, err)
 				}
+				_, err := conn.Exec(ctx, `INSERT INTO quartz_meta.migrations (version, name, checksum) VALUES ($1, $2, $3)`,
+					m.version, m.name, m.checksum())
+				if err != nil {
+					return fmt.Errorf("record %s: %w", m.name, err)
+				}
+				continue
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO quartz_meta.migrations (version, name, checksum) VALUES ($1, $2, $3)`,
-				migration.version, migration.name, migration.checksum())
+			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				if !baseline && strings.TrimSpace(m.sql) != "" {
+					if err := executeMigration(ctx, tx, m.sql); err != nil {
+						return fmt.Errorf("apply %s: %w", m.name, err)
+					}
+				}
+				_, err := tx.Exec(ctx, `INSERT INTO quartz_meta.migrations (version, name, checksum) VALUES ($1, $2, $3)`,
+					m.version, m.name, m.checksum())
+				if err != nil {
+					return fmt.Errorf("record %s: %w", m.name, err)
+				}
+				return nil
+			})
 			if err != nil {
-				return fmt.Errorf("record %s: %w", migration.name, err)
+				return err
 			}
 		}
 		return nil
 	})
+}
+
+// RollbackMigrations reverses the last `steps` applied migrations using their down.sql files.
+func RollbackMigrations(ctx context.Context, steps int) ([]string, error) {
+	if steps <= 0 {
+		return nil, errors.New("rollback steps must be a positive integer")
+	}
+	migrations, err := readMigrations()
+	if err != nil {
+		return nil, err
+	}
+	conn, err := Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close(context.Background())
+
+	var rolledBack []string
+	err = withMigrationSessionLock(ctx, conn, func() error {
+		var applied int
+		if err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			var err error
+			applied, err = appliedMigrations(ctx, tx, migrations)
+			return err
+		}); err != nil {
+			return err
+		}
+		if applied == 0 {
+			return errors.New("no applied migrations to roll back")
+		}
+		if steps > applied {
+			return fmt.Errorf("cannot roll back %d migration(s); only %d applied", steps, applied)
+		}
+
+		// Verify all target migrations have executable down.sql before making any changes.
+		targets := migrations[applied-steps : applied]
+		for i := len(targets) - 1; i >= 0; i-- {
+			m := targets[i]
+			if strings.TrimSpace(stripSQLComments(m.downSQL)) == "" {
+				return fmt.Errorf("migration %q does not have a non-empty %s file", m.name, migrationDownSQLFile)
+			}
+		}
+
+		for i := len(targets) - 1; i >= 0; i-- {
+			m := targets[i]
+			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				if err := executeMigration(ctx, tx, m.downSQL); err != nil {
+					return fmt.Errorf("rollback %s: %w", m.name, err)
+				}
+				if _, err := tx.Exec(ctx, `DELETE FROM quartz_meta.migrations WHERE version = $1`, m.version); err != nil {
+					return fmt.Errorf("remove history record for %s: %w", m.name, err)
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			rolledBack = append(rolledBack, m.name)
+		}
+		return nil
+	})
+	return rolledBack, err
 }
 
 func executeMigration(ctx context.Context, tx pgx.Tx, sql string) error {

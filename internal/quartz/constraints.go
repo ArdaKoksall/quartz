@@ -3,6 +3,7 @@ package quartz
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"regexp"
@@ -321,8 +322,40 @@ func isOrderableType(typ fieldType) bool {
 	}
 }
 
+var quartzCheckHashSuffix = regexp.MustCompile(`_[0-9a-f]{8}$`)
+
+// isQuartzManagedCheck reports whether conName matches Quartz's generated CHECK naming convention for tableName.
+func isQuartzManagedCheck(tableName, conName string) bool {
+	if !strings.HasPrefix(conName, "chk_") {
+		return false
+	}
+	// Truncated identifier (len <= 63) always ends with _<8hex>.
+	if quartzCheckHashSuffix.MatchString(conName) {
+		prefix := "chk_" + tableName + "_"
+		maxBase := 63 - 9
+		if len(prefix) > maxBase {
+			prefix = prefix[:maxBase]
+		}
+		return strings.HasPrefix(conName, prefix)
+	}
+	prefix := "chk_" + tableName + "_"
+	if !strings.HasPrefix(conName, prefix) {
+		return false
+	}
+	for _, kind := range fieldCheckOrder {
+		if strings.HasSuffix(conName, "_"+string(kind)) {
+			return true
+		}
+	}
+	return false
+}
+
 func parseRat(value string) (*big.Rat, bool) {
-	return new(big.Rat).SetString(value)
+	trimmed := strings.TrimSpace(value)
+	if !isStrictSQLNumber(trimmed) {
+		return nil, false
+	}
+	return new(big.Rat).SetString(trimmed)
 }
 
 func (p *schemaParser) parseLenArg(attr string) (string, error) {
@@ -680,20 +713,23 @@ func validateColumnChecks(tableName string, col column) error {
 func validateNumericBound(tableName string, col column, attr, value string) error {
 	switch col.typ.name {
 	case "Int":
-		if strings.Contains(value, ".") {
-			return fmt.Errorf("%s: %s.%s: @%s on Int requires an integer", schemaPath, tableName, col.name, attr)
+		if !isStrictSQLInt(value) {
+			return fmt.Errorf("%s: %s.%s: @%s on Int requires a base-10 integer", schemaPath, tableName, col.name, attr)
 		}
 		if _, err := strconv.ParseInt(value, 10, 32); err != nil {
 			return fmt.Errorf("%s: %s.%s: @%s(%s) is out of Int range", schemaPath, tableName, col.name, attr, value)
 		}
 	case "BigInt":
-		if strings.Contains(value, ".") {
-			return fmt.Errorf("%s: %s.%s: @%s on BigInt requires an integer", schemaPath, tableName, col.name, attr)
+		if !isStrictSQLInt(value) {
+			return fmt.Errorf("%s: %s.%s: @%s on BigInt requires a base-10 integer", schemaPath, tableName, col.name, attr)
 		}
 		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
 			return fmt.Errorf("%s: %s.%s: @%s(%s) is out of BigInt range", schemaPath, tableName, col.name, attr, value)
 		}
 	case "Float":
+		if !isStrictSQLNumber(value) {
+			return fmt.Errorf("%s: %s.%s: @%s(%s) is not a valid base-10 Float", schemaPath, tableName, col.name, attr, value)
+		}
 		if _, err := strconv.ParseFloat(value, 64); err != nil {
 			return fmt.Errorf("%s: %s.%s: @%s(%s) is not a valid Float", schemaPath, tableName, col.name, attr, value)
 		}
@@ -862,11 +898,21 @@ func validateCheckLiteral(tableName string, col column, lit checkOperand, enums 
 		return validateNumericBound(tableName, col, "check", lit.value)
 	case operandString:
 		switch col.typ.name {
-		case "String", "Decimal", "UUID", "Json":
-			if col.typ.name == "Decimal" {
-				if _, ok := parseRat(lit.value); !ok {
-					return fmt.Errorf("%s: table %q @@check invalid Decimal literal %q", schemaPath, tableName, lit.value)
-				}
+		case "String":
+			return nil
+		case "Decimal":
+			if _, ok := parseRat(lit.value); !ok {
+				return fmt.Errorf("%s: table %q @@check invalid Decimal literal %q", schemaPath, tableName, lit.value)
+			}
+			return nil
+		case "UUID":
+			if !isValidUUID(lit.value) {
+				return fmt.Errorf("%s: table %q @@check invalid UUID literal %q", schemaPath, tableName, lit.value)
+			}
+			return nil
+		case "Json":
+			if !json.Valid([]byte(lit.value)) {
+				return fmt.Errorf("%s: table %q @@check invalid Json literal %q", schemaPath, tableName, lit.value)
 			}
 			return nil
 		default:
@@ -1109,7 +1155,7 @@ func tokenizePGExpr(s string) []string {
 			}
 		}
 		// Single-char punctuation/operators
-		if strings.ContainsRune("(),=<>~+-*/", rune(c)) {
+		if strings.ContainsRune("(),=<>~+-*/.[]", rune(c)) {
 			tokens = append(tokens, string(c))
 			i++
 			continue
@@ -1120,10 +1166,22 @@ func tokenizePGExpr(s string) []string {
 			for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.') {
 				i++
 			}
+			if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+				exp := i + 1
+				if exp < len(s) && (s[exp] == '+' || s[exp] == '-') {
+					exp++
+				}
+				if exp < len(s) && s[exp] >= '0' && s[exp] <= '9' {
+					i = exp
+					for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+						i++
+					}
+				}
+			}
 			tokens = append(tokens, s[start:i])
 			continue
 		}
-		for i < len(s) && !strings.ContainsRune(" \t\n\r(),=<>~+-*/:'\"!", rune(s[i])) {
+		for i < len(s) && !strings.ContainsRune(" \t\n\r(),=<>~+-*/:'\"!.[]", rune(s[i])) {
 			i++
 		}
 		if i == start {
@@ -1140,8 +1198,13 @@ func stripPGCastTokens(tokens []string) []string {
 	var out []string
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i] == "::" && i+1 < len(tokens) {
-			i++ // skip type name
+			i++ // skip type name (or schema qualifier)
 			castType := strings.ToLower(strings.Trim(tokens[i], `"`))
+			// Handle schema-qualified types like ::public."Role" or ::"my_schema"."Role".
+			for i+2 < len(tokens) && tokens[i+1] == "." {
+				i += 2
+				castType = strings.ToLower(strings.Trim(tokens[i], `"`))
+			}
 			// Handle multi-word PostgreSQL type names and optional type modifiers like numeric(10,2).
 			for i+1 < len(tokens) {
 				next := strings.ToLower(tokens[i+1])
@@ -1165,6 +1228,11 @@ func stripPGCastTokens(tokens []string) []string {
 						}
 					}
 				}
+			}
+			// Handle array suffixes like ::text[]
+			for i+2 < len(tokens) && tokens[i+1] == "[" && tokens[i+2] == "]" {
+				i += 2
+				castType += "[]"
 			}
 			// If PostgreSQL cast a quoted numeric literal (e.g. '-5.5'::numeric), unquote it to a numeric token.
 			if isPGNumericCast(castType) && len(out) > 0 {
@@ -1423,9 +1491,13 @@ func introspectPGCheck(def string, cols []column, enums map[string]enumDef) (col
 						if isZero {
 							return col.name, &fieldCheck{kind: checkNonNegative}, nil, true
 						}
-						return col.name, &fieldCheck{kind: checkMin, value: cmp.right.name}, nil, true
+						if err := validateNumericBound("", col, string(checkMin), cmp.right.name); err == nil {
+							return col.name, &fieldCheck{kind: checkMin, value: cmp.right.name}, nil, true
+						}
 					case "<=":
-						return col.name, &fieldCheck{kind: checkMax, value: cmp.right.name}, nil, true
+						if err := validateNumericBound("", col, string(checkMax), cmp.right.name); err == nil {
+							return col.name, &fieldCheck{kind: checkMax, value: cmp.right.name}, nil, true
+						}
 					}
 				}
 			}

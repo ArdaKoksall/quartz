@@ -10,12 +10,13 @@ import (
 // FormatSchema formats quartz/schema.quartz canonically.
 // When checkOnly is true, the file is not modified and changed reports whether formatting is needed.
 func FormatSchema(checkOnly bool) (bool, error) {
-	raw, err := os.ReadFile(schemaPath)
+	path := workspacePaths().SchemaPath
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
 	}
 	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	doc, err := parseSchema(strings.NewReader(normalized))
+	doc, err := parseSchemaWithPath(strings.NewReader(normalized), path)
 	if err != nil {
 		return false, err
 	}
@@ -27,7 +28,7 @@ func FormatSchema(checkOnly bool) (bool, error) {
 		formatted = formatSchemaDoc(doc)
 	}
 	// Verify formatted output still parses cleanly.
-	if _, err := parseSchema(strings.NewReader(formatted)); err != nil {
+	if _, err := parseSchemaWithPath(strings.NewReader(formatted), path); err != nil {
 		return false, fmt.Errorf("internal format verification failed: %w", err)
 	}
 
@@ -37,7 +38,7 @@ func FormatSchema(checkOnly bool) (bool, error) {
 	if checkOnly {
 		return true, nil
 	}
-	if err := os.WriteFile(schemaPath, []byte(formatted), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(formatted), 0644); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -192,7 +193,8 @@ func formatPreservingComments(src string) string {
 			continue
 		}
 		blankRun = 0
-		if !inBlockComment && strings.HasPrefix(trimmed, "}") && depth > 0 {
+		leadingCloseIdx := leadingCloseBraceIndex(trimmed, inBlockComment)
+		if leadingCloseIdx >= 0 && depth > 0 {
 			depth--
 		}
 		indent := strings.Repeat("  ", depth)
@@ -229,7 +231,7 @@ func formatPreservingComments(src string) string {
 			case trimmed[i] == '{':
 				depth++
 			case trimmed[i] == '}':
-				if i > 0 && depth > 0 {
+				if i != leadingCloseIdx && depth > 0 {
 					depth--
 				}
 			}
@@ -242,4 +244,33 @@ func formatPreservingComments(src string) string {
 		return ""
 	}
 	return strings.Join(out, "\n") + "\n"
+}
+
+// leadingCloseBraceIndex returns the byte index of a leading '}' after optional
+// leading whitespace and inline block comments, or -1 if the first code token is not '}'.
+func leadingCloseBraceIndex(trimmed string, inBlockComment bool) int {
+	inBlock := inBlockComment
+	for i := 0; i < len(trimmed); i++ {
+		if inBlock {
+			if trimmed[i] == '*' && i+1 < len(trimmed) && trimmed[i+1] == '/' {
+				inBlock = false
+				i++
+			}
+			continue
+		}
+		c := trimmed[i]
+		if c == ' ' || c == '\t' {
+			continue
+		}
+		if c == '/' && i+1 < len(trimmed) && trimmed[i+1] == '*' {
+			inBlock = true
+			i++
+			continue
+		}
+		if c == '}' {
+			return i
+		}
+		return -1
+	}
+	return -1
 }

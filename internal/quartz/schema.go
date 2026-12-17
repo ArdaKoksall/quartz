@@ -1,9 +1,11 @@
 package quartz
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +14,25 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const schemaPath = "quartz/schema.quartz"
+const schemaPath = defaultSchemaPath
+
+var (
+	strictSQLIntPattern    = regexp.MustCompile(`^-?[0-9]+$`)
+	strictSQLNumberPattern = regexp.MustCompile(`^-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
+	uuidPattern            = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
+
+func isStrictSQLInt(s string) bool {
+	return strictSQLIntPattern.MatchString(s)
+}
+
+func isStrictSQLNumber(s string) bool {
+	return strictSQLNumberPattern.MatchString(s)
+}
+
+func isValidUUID(s string) bool {
+	return uuidPattern.MatchString(s)
+}
 
 type schemaDoc struct {
 	enums  []enumDef
@@ -216,6 +236,15 @@ func (t table) allIndexes() []tableIndex {
 	return out
 }
 
+func (t table) isSingleColUnique(colName string) bool {
+	for _, idx := range t.indexes {
+		if idx.unique && len(idx.columns) == 1 && idx.columns[0] == colName {
+			return true
+		}
+	}
+	return false
+}
+
 func (t table) createSQL(ifNotExists bool) string {
 	allChecks := t.allChecks()
 	parts := make([]string, 0, len(t.columns)+len(t.indexes)+len(allChecks))
@@ -275,18 +304,23 @@ type schemaParser struct {
 }
 
 func readSchema() (schemaDoc, error) {
-	schema, err := os.Open(schemaPath)
+	path := workspacePaths().SchemaPath
+	schema, err := os.Open(path)
 	if err != nil {
 		return schemaDoc{}, err
 	}
 	defer schema.Close()
-	return parseSchema(schema)
+	return parseSchemaWithPath(schema, path)
 }
 
 func parseSchema(input io.Reader) (schemaDoc, error) {
+	return parseSchemaWithPath(input, schemaPath)
+}
+
+func parseSchemaWithPath(input io.Reader, path string) (schemaDoc, error) {
 	var p schemaParser
 	p.Init(input)
-	p.Filename = schemaPath
+	p.Filename = path
 	p.Mode = scanner.ScanIdents | scanner.ScanInts | scanner.ScanFloats | scanner.ScanStrings | scanner.ScanComments | scanner.SkipComments
 	p.Error = func(s *scanner.Scanner, message string) {
 		if p.scanErr == nil {
@@ -404,6 +438,9 @@ func validateColumnDefault(tableName string, col column, enums map[string]enumDe
 			return fmt.Errorf("%s: %s.%s: boolean default requires a Boolean field", schemaPath, tableName, col.name)
 		}
 	case defaultInt:
+		if !isStrictSQLInt(d.value) {
+			return fmt.Errorf("%s: %s.%s: default %q must be a base-10 integer literal", schemaPath, tableName, col.name, d.value)
+		}
 		switch col.typ.name {
 		case "Int":
 			if _, err := strconv.ParseInt(d.value, 10, 32); err != nil {
@@ -414,7 +451,7 @@ func validateColumnDefault(tableName string, col column, enums map[string]enumDe
 				return fmt.Errorf("%s: %s.%s: default %s is out of BigInt range", schemaPath, tableName, col.name, d.value)
 			}
 		case "Float", "Decimal":
-			// Valid integer literal for numeric/float.
+			// Valid base-10 integer literal for numeric/float.
 		default:
 			return fmt.Errorf("%s: %s.%s: integer default is not valid for %s", schemaPath, tableName, col.name, col.typ.name)
 		}
@@ -422,10 +459,30 @@ func validateColumnDefault(tableName string, col column, enums map[string]enumDe
 		if col.typ.name != "Float" && col.typ.name != "Decimal" {
 			return fmt.Errorf("%s: %s.%s: floating-point default requires a Float or Decimal field", schemaPath, tableName, col.name)
 		}
+		if !isStrictSQLNumber(d.value) {
+			return fmt.Errorf("%s: %s.%s: default %q must be a valid base-10 decimal literal", schemaPath, tableName, col.name, d.value)
+		}
+		if col.typ.name == "Float" {
+			if _, err := strconv.ParseFloat(d.value, 64); err != nil {
+				return fmt.Errorf("%s: %s.%s: default %s is not a valid Float", schemaPath, tableName, col.name, d.value)
+			}
+		}
 	case defaultString:
 		switch col.typ.name {
-		case "String", "Decimal", "UUID", "Json":
-			// Allowed string literal defaults.
+		case "String":
+			// Any string literal is valid.
+		case "Decimal":
+			if !isStrictSQLNumber(strings.TrimSpace(d.value)) {
+				return fmt.Errorf("%s: %s.%s: default %q is not a valid Decimal literal", schemaPath, tableName, col.name, d.value)
+			}
+		case "UUID":
+			if !isValidUUID(d.value) {
+				return fmt.Errorf("%s: %s.%s: default %q is not a valid UUID", schemaPath, tableName, col.name, d.value)
+			}
+		case "Json":
+			if !json.Valid([]byte(d.value)) {
+				return fmt.Errorf("%s: %s.%s: default %q is not valid JSON", schemaPath, tableName, col.name, d.value)
+			}
 		default:
 			return fmt.Errorf("%s: %s.%s: string default is not valid for %s", schemaPath, tableName, col.name, col.typ.name)
 		}
@@ -521,6 +578,10 @@ func (p *schemaParser) parseTable() (table, error) {
 	}
 
 	// Validate table-level @@index / @@unique attributes.
+	colByName := make(map[string]column, len(declared.columns))
+	for _, c := range declared.columns {
+		colByName[c.name] = c
+	}
 	seenIndexes := make(map[string]bool)
 	for _, idx := range declared.indexes {
 		colSeen := make(map[string]bool)
@@ -532,6 +593,15 @@ func (p *schemaParser) parseTable() (table, error) {
 				return table{}, p.errorf("table %q index lists field %q more than once", name, colName)
 			}
 			colSeen[colName] = true
+		}
+		if len(idx.columns) == 1 {
+			col := colByName[idx.columns[0]]
+			if idx.unique && (col.primaryKey || col.unique) {
+				return table{}, p.errorf("table %q duplicate unique constraint on field %q (already @id or @unique)", name, col.name)
+			}
+			if !idx.unique && (col.primaryKey || col.unique || col.index) {
+				return table{}, p.errorf("table %q redundant @@index(%s) on already indexed or unique field %q", name, col.name, col.name)
+			}
 		}
 		key := fmt.Sprintf("%t:%s", idx.unique, strings.Join(idx.columns, ","))
 		if seenIndexes[key] {

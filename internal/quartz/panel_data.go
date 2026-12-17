@@ -3,6 +3,7 @@ package quartz
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -59,6 +60,39 @@ type panelMigration struct {
 type panelMigrationsResponse struct {
 	Available  bool             `json:"available"`
 	Migrations []panelMigration `json:"migrations"`
+}
+
+type panelEnum struct {
+	Schema string   `json:"schema"`
+	Name   string   `json:"name"`
+	Values []string `json:"values"`
+}
+
+type panelForeignKeyEdge struct {
+	Name          string `json:"name"`
+	SourceTableID uint32 `json:"sourceTableId"`
+	SourceSchema  string `json:"sourceSchema"`
+	SourceTable   string `json:"sourceTable"`
+	SourceColumn  string `json:"sourceColumn"`
+	TargetTableID uint32 `json:"targetTableId"`
+	TargetSchema  string `json:"targetSchema"`
+	TargetTable   string `json:"targetTable"`
+	TargetColumn  string `json:"targetColumn"`
+	OnDelete      string `json:"onDelete"`
+	OnUpdate      string `json:"onUpdate"`
+}
+
+type panelSchemaOverview struct {
+	Enums       []panelEnum           `json:"enums"`
+	ForeignKeys []panelForeignKeyEdge `json:"foreignKeys"`
+}
+
+type panelQueryResult struct {
+	Columns    []string    `json:"columns"`
+	Rows       [][]*string `json:"rows"`
+	RowCount   int         `json:"rowCount"`
+	Truncated  bool        `json:"truncated"`
+	DurationMs int64       `json:"durationMs"`
 }
 
 type panelQuery struct {
@@ -145,6 +179,44 @@ FROM pg_catalog.pg_constraint con
 WHERE con.conrelid = $1 AND con.contype = 'c'
 ORDER BY con.conname`
 
+const panelEnumsSQL = `
+SELECT n.nspname::text,
+       t.typname::text,
+       ARRAY(SELECT e.enumlabel::text
+             FROM pg_catalog.pg_enum e
+             WHERE e.enumtypid = t.oid
+             ORDER BY e.enumsortorder)
+FROM pg_catalog.pg_type t
+JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype = 'e'
+  AND left(n.nspname, 3) <> 'pg_' AND n.nspname NOT IN ('information_schema', 'quartz_meta')
+  AND has_schema_privilege(n.oid, 'USAGE')
+ORDER BY n.nspname, t.typname`
+
+const panelForeignKeysSQL = `
+SELECT con.conname::text,
+       src.oid,
+       src_ns.nspname::text,
+       src.relname::text,
+       src_att.attname::text,
+       tgt.oid,
+       tgt_ns.nspname::text,
+       tgt.relname::text,
+       tgt_att.attname::text,
+       con.confdeltype::text,
+       con.confupdtype::text
+FROM pg_catalog.pg_constraint con
+JOIN pg_catalog.pg_class src ON src.oid = con.conrelid
+JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
+JOIN pg_catalog.pg_attribute src_att ON src_att.attrelid = src.oid AND src_att.attnum = con.conkey[1]
+JOIN pg_catalog.pg_class tgt ON tgt.oid = con.confrelid
+JOIN pg_catalog.pg_namespace tgt_ns ON tgt_ns.oid = tgt.relnamespace
+JOIN pg_catalog.pg_attribute tgt_att ON tgt_att.attrelid = tgt.oid AND tgt_att.attnum = con.confkey[1]
+WHERE con.contype = 'f'
+  AND left(src_ns.nspname, 3) <> 'pg_' AND src_ns.nspname NOT IN ('information_schema', 'quartz_meta')
+  AND has_schema_privilege(src_ns.oid, 'USAGE') AND has_table_privilege(src.oid, 'SELECT')
+ORDER BY src_ns.nspname, src.relname, con.conname`
+
 func (s panelStore) relations(ctx context.Context) ([]panelRelation, error) {
 	rows, err := s.pool.Query(ctx, panelRelationsSQL+" ORDER BY n.nspname, c.relname")
 	if err != nil {
@@ -175,38 +247,136 @@ func (s panelStore) migrations(ctx context.Context) (panelMigrationsResponse, er
 	return panelMigrationsResponse{Available: true, Migrations: items}, nil
 }
 
+func (s panelStore) schemaOverview(ctx context.Context) (panelSchemaOverview, error) {
+	enumRows, err := s.pool.Query(ctx, panelEnumsSQL)
+	if err != nil {
+		return panelSchemaOverview{}, err
+	}
+	enums, err := pgx.CollectRows(enumRows, pgx.RowToStructByPos[panelEnum])
+	if err != nil {
+		return panelSchemaOverview{}, err
+	}
+	if enums == nil {
+		enums = []panelEnum{}
+	}
+
+	fkRows, err := s.pool.Query(ctx, panelForeignKeysSQL)
+	if err != nil {
+		return panelSchemaOverview{}, err
+	}
+	fks, err := pgx.CollectRows(fkRows, func(row pgx.CollectableRow) (panelForeignKeyEdge, error) {
+		var edge panelForeignKeyEdge
+		var delCode, updCode string
+		if err := row.Scan(&edge.Name, &edge.SourceTableID, &edge.SourceSchema, &edge.SourceTable, &edge.SourceColumn,
+			&edge.TargetTableID, &edge.TargetSchema, &edge.TargetTable, &edge.TargetColumn, &delCode, &updCode); err != nil {
+			return edge, err
+		}
+		edge.OnDelete = humanPGAction(delCode)
+		edge.OnUpdate = humanPGAction(updCode)
+		return edge, nil
+	})
+	if err != nil {
+		return panelSchemaOverview{}, err
+	}
+	if fks == nil {
+		fks = []panelForeignKeyEdge{}
+	}
+	return panelSchemaOverview{Enums: enums, ForeignKeys: fks}, nil
+}
+
+func humanPGAction(code string) string {
+	switch code {
+	case "c":
+		return "CASCADE"
+	case "n":
+		return "SET NULL"
+	case "r":
+		return "RESTRICT"
+	case "d":
+		return "SET DEFAULT"
+	default:
+		return "NO ACTION"
+	}
+}
+
+func (s panelStore) runReadOnlyQuery(ctx context.Context, sqlText string) (panelQueryResult, error) {
+	const maxQueryRows = 500
+	start := time.Now()
+	var result panelQueryResult
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, sqlText, pgx.QueryExecModeSimpleProtocol)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		descs := rows.FieldDescriptions()
+		result.Columns = make([]string, len(descs))
+		for i, d := range descs {
+			result.Columns[i] = string(d.Name)
+		}
+		result.Rows = [][]*string{}
+		for rows.Next() {
+			if len(result.Rows) >= maxQueryRows {
+				result.Truncated = true
+				break
+			}
+			raw := rows.RawValues()
+			vals := make([]*string, len(raw))
+			for i, cell := range raw {
+				if cell != nil {
+					str := string(cell)
+					vals[i] = &str
+				}
+			}
+			result.Rows = append(result.Rows, vals)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return panelQueryResult{}, err
+	}
+	result.RowCount = len(result.Rows)
+	result.DurationMs = time.Since(start).Milliseconds()
+	return result, nil
+}
+
 func (s panelStore) page(ctx context.Context, id uint32, params panelQuery) (panelPage, error) {
+	_, p, err := s.exportPage(ctx, id, params)
+	return p, err
+}
+
+func (s panelStore) exportPage(ctx context.Context, id uint32, params panelQuery) (string, panelPage, error) {
 	var table panelRelation
 	if err := s.pool.QueryRow(ctx, panelRelationsSQL+" AND c.oid = $1", id).
 		Scan(&table.ID, &table.Schema, &table.Name, &table.Kind, &table.RowEstimate); err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	rows, err := s.pool.Query(ctx, panelColumnsSQL, id)
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	columns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[panelColumn])
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	idxRows, err := s.pool.Query(ctx, panelIndexesSQL, id)
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	indexes, err := pgx.CollectRows(idxRows, pgx.RowToStructByPos[panelIndex])
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	if indexes == nil {
 		indexes = []panelIndex{}
 	}
 	chkRows, err := s.pool.Query(ctx, panelChecksSQL, id)
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	checks, err := pgx.CollectRows(chkRows, pgx.RowToStructByPos[panelCheck])
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	if checks == nil {
 		checks = []panelCheck{}
@@ -219,10 +389,10 @@ func (s panelStore) page(ctx context.Context, id uint32, params panelQuery) (pan
 		data, totalCount, err = s.pageRows(ctx, table, columns, params, true)
 	}
 	if err != nil {
-		return panelPage{}, err
+		return "", panelPage{}, err
 	}
 	hasMore := len(data) > params.limit
-	return panelPage{
+	return table.Name, panelPage{
 		Columns:    columns,
 		Indexes:    indexes,
 		Checks:     checks,
@@ -250,10 +420,21 @@ func (s panelStore) pageRows(ctx context.Context, table panelRelation, columns [
 	if len(fields) == 0 {
 		fields = append(fields, "NULL::text")
 	}
-	where := "$1::text = ''"
-	if len(matching) > 0 {
-		where += " OR " + strings.Join(matching, " OR ")
+
+	var whereClause string
+	var countArgs []any
+	var queryArgs []any
+	if params.search != "" {
+		if len(matching) > 0 {
+			whereClause = " WHERE " + strings.Join(matching, " OR ")
+			countArgs = []any{params.search}
+			queryArgs = []any{params.search}
+		} else {
+			// Zero-column table cannot match a non-empty search term.
+			whereClause = " WHERE FALSE"
+		}
 	}
+
 	order := []string{}
 	if sortColumn != "" {
 		if textSort {
@@ -274,16 +455,20 @@ func (s panelStore) pageRows(ctx context.Context, table panelRelation, columns [
 	name := pgx.Identifier{table.Schema, table.Name}.Sanitize()
 
 	var totalCount int64
-	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM "+name+" AS t WHERE "+where, params.search).Scan(&totalCount); err != nil {
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM "+name+" AS t"+whereClause, countArgs...).Scan(&totalCount); err != nil {
 		return nil, 0, err
 	}
 
-	sql := "SELECT " + strings.Join(fields, ", ") + " FROM " + name + " AS t WHERE " + where
+	sql := "SELECT " + strings.Join(fields, ", ") + " FROM " + name + " AS t" + whereClause
 	if len(order) > 0 {
 		sql += " ORDER BY " + strings.Join(order, ", ")
 	}
-	sql += " LIMIT $2 OFFSET $3"
-	rows, err := s.pool.Query(ctx, sql, params.search, params.limit+1, params.offset)
+	limitParam := len(queryArgs) + 1
+	offsetParam := len(queryArgs) + 2
+	sql += fmt.Sprintf(" LIMIT $%d OFFSET $%d", limitParam, offsetParam)
+	queryArgs = append(queryArgs, params.limit+1, params.offset)
+
+	rows, err := s.pool.Query(ctx, sql, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

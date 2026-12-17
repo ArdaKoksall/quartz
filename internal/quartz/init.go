@@ -42,12 +42,36 @@ func Init(ctx context.Context) (string, error) {
 	return config.Database, nil
 }
 
+func connectMaintenance(ctx context.Context, config *pgx.ConnConfig) (*pgx.Conn, error) {
+	candidates := []string{"postgres", "template1"}
+	var firstErr error
+	for _, dbName := range candidates {
+		if config.Database == dbName {
+			continue
+		}
+		maintenance := config.Copy()
+		maintenance.Database = dbName
+		conn, err := pgx.ConnectConfig(ctx, maintenance)
+		if err == nil {
+			return conn, nil
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("connect to maintenance database %q: %w", dbName, err)
+		}
+		if ctx.Err() != nil {
+			return nil, firstErr
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, errors.New("no available maintenance database (tried postgres and template1)")
+}
+
 func createDatabase(ctx context.Context, config *pgx.ConnConfig) error {
-	maintenance := config.Copy()
-	maintenance.Database = "postgres"
-	conn, err := pgx.ConnectConfig(ctx, maintenance)
+	conn, err := connectMaintenance(ctx, config)
 	if err != nil {
-		return fmt.Errorf("connect to maintenance database %q: %w", maintenance.Database, err)
+		return err
 	}
 	defer conn.Close(context.Background())
 

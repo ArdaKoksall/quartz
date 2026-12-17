@@ -1,17 +1,22 @@
 <idea-plugin>
   <id>dev.quartz.file-icons</id>
   <name>Quartz</name>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
   <vendor url="https://github.com/ArdaKoksall/quartz">Quartz</vendor>
   <description><![CDATA[
     <p>Language support for <a href="https://github.com/ArdaKoksall/quartz">Quartz</a>, the schema and data toolkit for Go and PostgreSQL.</p>
     <ul>
       <li>Registers the <code>.quartz</code> file type with the Quartz crystal icon</li>
-      <li>Syntax highlighting for tables, enums, scalar types, directives, comments, and strings</li>
-      <li>Automatic brace and parenthesis matching</li>
+      <li>Syntax highlighting for tables, enums, scalar types, directives, constraints, configuration keys, comments, and strings</li>
+      <li>Automatic brace/parenthesis matching and line/block comment toggling</li>
     </ul>
   ]]></description>
   <change-notes><![CDATA[
+    <p><b>0.4.0</b></p>
+    <ul>
+      <li>Added syntax highlighting for new <code>config.quartz</code> keys (<code>schema</code>, <code>migrations</code>, <code>output</code>, <code>seed</code>) and scientific notation numeric literals.</li>
+      <li>Added line (<code>//</code>) and block (<code>/* ... */</code>) comment toggling support for <code>.quartz</code> files.</li>
+    </ul>
     <p><b>0.3.0</b></p>
     <ul>
       <li>Added syntax highlighting for numbers, booleans, <code>null</code>, referential actions, and comparison/logical operators used in field constraints (<code>@minLen</code>, <code>@maxLen</code>, <code>@pattern</code>, <code>@min</code>, <code>@max</code>, <code>@positive</code>, <code>@negative</code>, <code>@nonNegative</code>) and table-level <code>@@check(...)</code> expressions.</li>
@@ -30,5 +35,6 @@
     <lang.parserDefinition language="Quartz" implementationClass="dev.quartz.ide.QuartzParserDefinition"/>
     <lang.syntaxHighlighterFactory language="Quartz" implementationClass="dev.quartz.ide.QuartzHighlighterFactory"/>
     <lang.braceMatcher language="Quartz" implementationClass="dev.quartz.ide.QuartzBraceMatcher"/>
+    <lang.commenter language="Quartz" implementationClass="dev.quartz.ide.QuartzCommenter"/>
   </extensions>
 </idea-plugin>
